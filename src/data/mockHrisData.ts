@@ -8,7 +8,7 @@ import {
   UserRole,
 } from '../types/hris';
 
-export const AVATAR_DIREKSI = '/src/assets/images/avatar_direksi_1797495404574.jpg';
+export const AVATAR_DIREKSI = '/src/assets/images/avatar_gm_baru.jpg.jpeg';
 export const AVATAR_HRD = '/src/assets/images/avatar_hrd_1797495404681.jpg';
 export const AVATAR_SUPERVISOR = '/src/assets/images/avatar_supervisor_1797495405122.jpg';
 export const SELFIE_SALES_SAMPLE = '/src/assets/images/selfie_absensi_sales_1797495406991.jpg';
@@ -22,7 +22,7 @@ export const ROLES: {
 }[] = [
   {
     role: 'GM/Direksi',
-    holderName: 'Surya Pratama',
+    holderName: 'Deden Ramadhaniansyah',
     title: 'General Manager & Direksi Grup',
     scopeNote: 'Akses penuh lintas 5 entitas, persetujuan akhir eskalasi & jalur langsung Luck Milk.',
     avatarUrl: AVATAR_DIREKSI,
@@ -135,7 +135,7 @@ export const INITIAL_EMPLOYEES: Employee[] = [
   {
     id: 'EMP-H01',
     nip: 'ARJ-H-001',
-    name: 'Surya Pratama',
+    name: 'Deden Ramdhaniansyah',
     companyId: 'HOLDING',
     position: 'General Manager / Direksi',
     level: 'GM/Direksi',
@@ -1005,7 +1005,7 @@ export const INITIAL_LEAVE_REQUESTS: LeaveRequest[] = [
     endDate: '2026-12-26',
     days: 3,
     reason: 'Keperluan keluarga di Bandung menjelang akhir tahun.',
-    approvalRoute: ['ASM (Arman Mahendra)', 'GM/Direksi (Surya Pratama)'],
+    approvalRoute: ['ASM (Arman Mahendra)', 'GM/Direksi (Deden Ramdhaniansyah)'],
     currentApproverRole: 'ASM / GM/Direksi',
     status: 'Menunggu',
     submittedAt: '2026-12-16 14:20',
@@ -1197,7 +1197,7 @@ export const INITIAL_AUDIT_SETTINGS: AuditSetting[] = [
     label: 'Kebijakan Pinjaman / Kasbon Karyawan',
     category: 'Kebijakan Payroll',
     value: 'Tidak Berlaku (Tanpa Kasbon / Plafon Rp0)',
-    updatedBy: 'Surya Pratama (GM/Direksi)',
+    updatedBy: 'Deden Ramdhaniansyah (GM/Direksi)',
     updatedAt: '2026-10-15',
   },
   {
