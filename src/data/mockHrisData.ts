@@ -79,7 +79,7 @@ export const ROLES: {
 export const COMPANIES: CompanyInfo[] = [
   {
     id: 'HOLDING',
-    name: 'PT Aratajaya Mandiri Corp Holding',
+    name: 'PT Arata jaya Mandiri Corp Holding',
     shortName: 'Holding',
     sector: 'Korporat & Manajemen Strategis Grup',
     headquarters: 'Menara Aratajaya Lt. 12, Jakarta Selatan',
