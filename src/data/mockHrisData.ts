@@ -48,7 +48,7 @@ export const ROLES: {
     avatarUrl: AVATAR_SUPERVISOR,
   },
   {
-    role: 'CFO',
+    role: 'CFO/Direksi',
     holderName: 'Hendra Wijaya',
     title: 'Chief Financial Officer',
     scopeNote:
@@ -59,7 +59,7 @@ export const ROLES: {
     holderName: 'Dewi Anggraini',
     title: 'Payroll & Finance Analyst',
     scopeNote:
-      'Perhitungan & verifikasi gaji tgl 3–2, pratinjau komponen (tanpa cetak resmi CFO/approval CFO & swafoto).',
+      'Perhitungan & verifikasi gaji tgl 3–2, pratinjau komponen (tanpa cetak resmi CFO/Direksi/approval CFO/Direksi & swafoto).',
   },
   {
     role: 'IT Admin',
@@ -160,7 +160,7 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     nip: 'ARJ-H-002',
     name: 'Hendra Wijaya',
     companyId: 'HOLDING',
-    position: 'Chief Financial Officer (CFO)',
+    position: 'Chief Financial Officer (CFO/Direksi)',
     level: 'GM',
     department: 'Keuangan & Perbendaharaan',
     channel: 'HO',
@@ -1153,8 +1153,8 @@ export const INITIAL_APPROVALS: ApprovalItem[] = [
     companyId: 'HOLDING',
     requesterName: 'Dewi Anggraini',
     requesterPosition: 'Finance & Payroll Specialist',
-    routeSummary: 'Finance -> Head HRD -> CFO -> GM',
-    requiredRoles: ['Finance', 'CFO', 'Head HRD', 'GM'],
+    routeSummary: 'Finance -> Head HRD -> CFO/Direksi -> GM',
+    requiredRoles: ['Finance', 'CFO/Direksi', 'Head HRD', 'GM'],
     createdAt: '2026-12-03 10:00',
     status: 'Menunggu',
   },
@@ -1189,7 +1189,7 @@ export const INITIAL_AUDIT_SETTINGS: AuditSetting[] = [
     label: 'Tanggal Pembayaran Gaji',
     category: 'Kebijakan Payroll',
     value: 'Setiap Tanggal 6 (Transfer Bank Perusahaan)',
-    updatedBy: 'Hendra Wijaya (CFO)',
+    updatedBy: 'Hendra Wijaya (CFO/Direksi)',
     updatedAt: '2026-11-01',
   },
   {
