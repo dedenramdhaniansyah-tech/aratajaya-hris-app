@@ -49,7 +49,7 @@ export const ROLES: {
   },
   {
     role: 'CFO/Direksi',
-    holderName: 'Hendra Wijaya',
+    holderName: 'Cynthia',
     title: 'Chief Financial Officer',
     scopeNote:
       'Otorisasi final Payroll tgl 3–2 (bayar tgl 6), buka & cetak Slip Gaji (termasuk Multi-Slip A4).',
@@ -158,7 +158,7 @@ export const INITIAL_EMPLOYEES: Employee[] = [
   {
     id: 'EMP-H02',
     nip: 'ARJ-H-002',
-    name: 'Hendra Wijaya',
+    name: 'Cynthia',
     companyId: 'HOLDING',
     position: 'Chief Financial Officer (CFO/Direksi)',
     level: 'GM',
@@ -1189,7 +1189,7 @@ export const INITIAL_AUDIT_SETTINGS: AuditSetting[] = [
     label: 'Tanggal Pembayaran Gaji',
     category: 'Kebijakan Payroll',
     value: 'Setiap Tanggal 6 (Transfer Bank Perusahaan)',
-    updatedBy: 'Hendra Wijaya (CFO/Direksi)',
+    updatedBy: 'Cynthia (CFO/Direksi)',
     updatedAt: '2026-11-01',
   },
   {
