@@ -1,0 +1,6 @@
+{
+  "name": "ARATAJAYA HRIS",
+  "description": "Sistem Informasi Sumber Daya Manusia Terpadu Grup Aratajaya Mandiri (Holding, AJM, AML, KJN, Aozora).",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
