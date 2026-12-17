@@ -82,7 +82,7 @@ export const COMPANIES: CompanyInfo[] = [
     name: 'PT Arata jaya Mandiri Corp Holding',
     shortName: 'Holding',
     sector: 'Korporat & Manajemen Strategis Grup',
-    headquarters: 'Menara Aratajaya Lt. 12, Jakarta Selatan',
+    headquarters: 'Jl terusan buah batu no 10 Bandung ',
     lat: -6.2297,
     lng: 106.8295,
     radiusMeters: 150,
