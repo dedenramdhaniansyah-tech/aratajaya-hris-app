@@ -16,6 +16,7 @@ import {
 import { COMPANIES, ROLES } from '../data/mockHrisData';
 import { AozoraUnitFilter, CompanyId, MenuKey, PayrollSubTab, UserRole } from '../types/hris';
 import { getInitials } from '../utils/formatters';
+import logoArata from '../assets/images/logo-arata.png';
 import { PAYROLL_SUB_TABS } from './PayrollView';
 
 interface LayoutShellProps {
@@ -86,8 +87,12 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       {/* Brand Header */}
       <div className="flex h-16 items-center justify-between border-b border-white/10 px-6">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#D4AF37]/40 bg-[#122B4D]">
-            <span className="text-sm font-bold tracking-tight text-[#D4AF37]">Luxury Gold Monogram on Black.png</span>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#D4AF37]/40 bg-[#122B4D]">
+            <img
+              src={logoArata}
+              alt="Logo Aratajaya"
+              className="h-full w-full object-cover"
+            />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
