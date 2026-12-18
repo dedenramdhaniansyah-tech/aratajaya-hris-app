@@ -83,35 +83,35 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   };
 
   const SidebarContent = (
-    <div className="flex h-full flex-col bg-[#0B1F3A] text-white">
+    <div className="flex h-full flex-col border-r border-white/10 bg-[#0B1F3A] text-white">
       {/* Brand Header */}
-      <div className="flex h-16 items-center justify-between border-b border-white/10 px-6">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#D4AF37]/40 bg-[#122B4D]">
+      <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#D4AF37]/50 bg-[#071426] p-0.5 shadow-sm">
             <img
               src={logoArata}
-              alt="Logo Aratajaya"
-              className="h-full w-full object-cover"
+              alt="Logo PT Arata Jaya Mandiri"
+              className="h-full w-full rounded-[6px] object-contain"
             />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <span className="truncate text-sm font-bold tracking-wide text-white">
                 ARATAJAYA
               </span>
-              <span className="rounded border border-[#D4AF37]/50 bg-[#132D52] px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#D4AF37]">
-                SIMULASI
+              <span className="rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-[#E5C45D]">
+                WIB
               </span>
             </div>
-            <div className="truncate text-[11px] text-slate-300">
-              Enterprise HRIS · Asia/Jakarta
+            <div className="truncate text-[11px] text-slate-300/90">
+              Enterprise HRIS · Multi-PT
             </div>
           </div>
         </div>
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="rounded-md p-1.5 text-slate-300 hover:bg-white/10 hover:text-white lg:hidden"
+          className="rounded-md p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
           aria-label="Tutup menu navigasi"
         >
           <X className="h-5 w-5" />
@@ -119,8 +119,11 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       </div>
 
       {/* Navigation Links */}
-      <nav className="flex-1 overflow-y-auto px-3 py-5" aria-label="Menu Utama HRIS">
-        <div className="mb-2.5 px-3 text-[11px] font-medium text-slate-400">
+      <nav
+        className="flex-1 overflow-y-auto px-3 py-5 [scrollbar-color:rgba(212,175,55,0.28)_transparent] [scrollbar-width:thin]"
+        aria-label="Menu Utama HRIS"
+      >
+        <div className="mb-2.5 px-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">
           Navigasi Utama
         </div>
         <ul className="space-y-1">
@@ -132,13 +135,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 <button
                   type="button"
                   onClick={() => handleNavClick(item.key)}
-                  className={`flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-[#D4AF37] ${
+                  className={`flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm transition-all focus-visible:outline-2 focus-visible:outline-[#D4AF37] ${
                     isActive
-                      ? 'bg-[#132D52] font-semibold text-white'
+                      ? 'border-l-2 border-[#D4AF37] bg-[#132D52] font-semibold text-white shadow-xs'
                       : 'font-medium text-slate-300 hover:bg-white/5 hover:text-white'
                   }`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
+                  <span className="flex min-w-0 items-center gap-3">
                     <Icon
                       className={`h-4 w-4 shrink-0 ${
                         isActive ? 'text-[#D4AF37]' : 'text-slate-400'
@@ -147,7 +150,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.key === 'approvals' && pendingApprovalsCount > 0 && (
-                    <span className="ml-2 rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#D4AF37]">
+                    <span className="ml-2 rounded-md bg-[#D4AF37]/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#E5C45D]">
                       {pendingApprovalsCount}
                     </span>
                   )}
@@ -194,14 +197,14 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       </nav>
 
       {/* Active Role Summary Footer */}
-      <div className="border-t border-white/10 p-4">
-        <div className="flex items-center gap-3 rounded-lg bg-white/5 p-3">
+      <div className="border-t border-white/10 p-3.5">
+        <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-3">
           {activeRoleMeta.avatarUrl && selectedRole !== 'Employee' ? (
             <img
               src={activeRoleMeta.avatarUrl}
               alt={activeRoleMeta.holderName}
               referrerPolicy="no-referrer"
-              className="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-white/15"
+              className="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-[#D4AF37]/40"
             />
           ) : (
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#16355F] text-xs font-semibold text-[#D4AF37]">
@@ -212,7 +215,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             <div className="truncate text-xs font-semibold text-white">
               {activeRoleMeta.holderName}
             </div>
-            <div className="truncate text-[11px] text-[#D4AF37]">
+            <div className="truncate text-[11px] text-[#E5C45D]">
               {activeRoleMeta.role} · {activeCompanyMeta.shortName}
             </div>
           </div>
@@ -222,7 +225,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] text-[#0B1F3A]">
+    <div className="min-h-screen bg-[#F4F6F9] text-[#0B1F3A]">
       {/* Fixed Desktop Sidebar */}
       <aside className="no-print hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:block lg:w-64">
         {SidebarContent}
@@ -232,7 +235,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-[#071426]/60"
+            className="fixed inset-0 bg-[#071426]/65 backdrop-blur-[1px]"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
@@ -243,25 +246,25 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       {/* Main Content Wrapper (offset by fixed sidebar on desktop) */}
       <div className="flex min-h-screen flex-col lg:pl-64">
         {/* Clean Enterprise Top Header */}
-        <header className="no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm">
+        <header className="no-print sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
           <div className="flex min-h-16 flex-wrap items-center justify-between gap-4 px-5 py-3 sm:px-8">
             {/* Left: Mobile Trigger + Clean Breadcrumb Title */}
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="rounded-lg border border-slate-200 p-2 text-[#0B1F3A] hover:bg-slate-50 lg:hidden"
+                className="rounded-lg border border-slate-200 p-2 text-[#0B1F3A] transition-colors hover:bg-slate-50 lg:hidden"
                 aria-label="Buka menu navigasi"
               >
                 <Menu className="h-5 w-5" />
               </button>
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                  <span className="truncate font-medium text-slate-500">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                  <span className="max-w-[140px] truncate font-medium text-slate-600">
                     {activeCompanyMeta.shortName}
                   </span>
                   <span aria-hidden="true">/</span>
-                  <span className="truncate text-slate-600">{activeMenuLabel}</span>
+                  <span className="truncate text-slate-500">{activeMenuLabel}</span>
                   {activeMenu === 'payroll' && (
                     <>
                       <span aria-hidden="true">/</span>
@@ -270,10 +273,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       </span>
                     </>
                   )}
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono text-[11px] text-slate-500">Asia/Jakarta (WIB)</span>
-                  <span className="rounded border border-[#D4AF37]/50 bg-[#FBF8EE] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#8B6B11]">
-                    SIMULASI
+                  <span className="hidden rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 sm:inline-block">
+                    WIB
                   </span>
                 </div>
                 <h1 className="truncate text-base font-bold tracking-tight text-[#0B1F3A] sm:text-lg">
@@ -284,7 +285,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 
             {/* Right: Company & Role Switchers */}
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 shadow-2xs">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 shadow-2xs transition-colors focus-within:border-[#0B1F3A]">
                 <Building2 className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
                 <label htmlFor="company-selector" className="sr-only">
                   Pilih Perusahaan
@@ -293,7 +294,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   id="company-selector"
                   value={selectedCompany}
                   onChange={(e) => onSelectCompany(e.target.value as CompanyId)}
-                  className="max-w-[240px] bg-transparent text-xs font-semibold text-[#0B1F3A] focus:outline-none sm:text-[13px]"
+                  className="max-w-[220px] truncate bg-transparent text-xs font-semibold text-[#0B1F3A] focus:outline-none sm:text-[13px]"
                 >
                   {COMPANIES.map((company) => (
                     <option key={company.id} value={company.id}>
@@ -303,7 +304,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 </select>
               </div>
 
-              <div className="flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#FBF8EE] px-3 py-1.5 shadow-2xs">
+              <div className="flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#FBF8EE] px-3 py-1.5 shadow-2xs transition-colors focus-within:border-[#B59024]">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-[#B59024]" aria-hidden="true" />
                 <label htmlFor="role-selector" className="sr-only">
                   Pilih Peran Pengguna
@@ -326,7 +327,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 
           {/* Pemisah Lini Bisnis Khusus PT Aozora Karya Makmur */}
           {selectedCompany === 'AOZORA' && (
-            <div className="border-t border-slate-100 bg-slate-50/80 px-5 py-2.5 sm:px-8">
+            <div className="border-t border-slate-100 bg-slate-50/90 px-5 py-2.5 sm:px-8">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs font-semibold text-slate-600">
                   Pemisah Lini Bisnis Aozora:
@@ -341,12 +342,12 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       key={tab.id}
                       type="button"
                       onClick={() => onChangeAozoraUnit(tab.id as AozoraUnitFilter)}
-                      className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
                         aozoraUnitFilter === tab.id
                           ? tab.id === 'LUCK_MILK'
                             ? 'bg-[#D4AF37] text-[#0B1F3A]'
                             : 'bg-[#0B1F3A] text-white'
-                          : 'text-slate-600 hover:text-[#0B1F3A]'
+                          : 'text-slate-600 hover:bg-slate-50 hover:text-[#0B1F3A]'
                       }`}
                     >
                       {tab.label}
