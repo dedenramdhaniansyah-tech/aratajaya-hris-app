@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ApprovalsView } from './components/ApprovalsView';
 import { AttendanceGpsView } from './components/AttendanceGpsView';
 import { DashboardView } from './components/DashboardView';
@@ -22,6 +22,10 @@ import {
   INITIAL_PAYROLL_ADJUSTMENTS,
 } from './data/payrollArchitectureData';
 import {
+  fetchEmployeesFromSupabase,
+  SupabaseEmployeeRow,
+} from './lib/employeesApi';
+import {
   AozoraUnitFilter,
   ApprovalItem,
   AttendanceRecord,
@@ -38,6 +42,44 @@ import {
 } from './types/hris';
 import { LATE_PENALTY_RUPIAH } from './utils/formatters';
 
+function mapCompanyCodeToId(code?: string | null): CompanyId {
+  const normalized = (code ?? '').trim().toUpperCase();
+  if (normalized === 'AJM' || normalized.includes('ARATA')) return 'AJM';
+  if (normalized === 'AML') return 'AML';
+  if (normalized === 'KJN') return 'KJN';
+  if (normalized === 'HOLDING') return 'HOLDING';
+  return 'AOZORA';
+}
+
+function mapSupabaseEmployees(rows: SupabaseEmployeeRow[]): Employee[] {
+  const templateById = new Map(INITIAL_EMPLOYEES.map((emp) => [emp.id, emp]));
+  const fallbackTemplate = INITIAL_EMPLOYEES[0];
+
+  return rows.map((row, index) => {
+    const existing = templateById.get(row.id) ?? fallbackTemplate;
+    const companyId = mapCompanyCodeToId(row.company_code);
+    const normalizedStatus = (row.status ?? '').toLowerCase();
+    const status: Employee['status'] = normalizedStatus.includes('vacant')
+      ? 'Vacant'
+      : normalizedStatus.includes('probation') || normalizedStatus.includes('kontrak')
+      ? 'Probation'
+      : 'Aktif';
+
+    return {
+      ...existing,
+      id: row.id || existing?.id || `EMP-SB-${index + 1}`,
+      nip: row.employee_code || existing?.nip || `NIP-${index + 1}`,
+      name: row.full_name || existing?.name || 'Karyawan',
+      email: row.email ?? existing?.email ?? '',
+      phone: row.phone ?? existing?.phone ?? '',
+      status,
+      companyId,
+      position: row.position_title || existing?.position || 'Staff',
+      department: row.department_name || existing?.department || 'Operasional',
+    };
+  });
+}
+
 export default function App() {
   const [activeMenu, setActiveMenu] = useState<MenuKey>('dashboard');
   const [activePayrollTab, setActivePayrollTab] = useState<PayrollSubTab>('payroll-dashboard');
@@ -53,6 +95,23 @@ export default function App() {
   const [approvals, setApprovals] = useState<ApprovalItem[]>(INITIAL_APPROVALS);
   const [auditSettings, setAuditSettings] =
     useState<AuditSetting[]>(INITIAL_AUDIT_SETTINGS);
+
+  useEffect(() => {
+    let active = true;
+
+    fetchEmployeesFromSupabase()
+      .then((rows) => {
+        if (!active || !rows.length) return;
+        setEmployees(mapSupabaseEmployees(rows));
+      })
+      .catch((err) => {
+        console.error('Failed to sync employees from Supabase:', err);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [payrollPeriod, setPayrollPeriod] = useState<string>('3 Des 2026 - 2 Jan 2027');
   const [payrollSignOff, setPayrollSignOff] = useState<{
