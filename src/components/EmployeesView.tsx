@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Building2,
+  CheckCircle2,
   Lock,
   Mail,
   MapPin,
@@ -28,6 +30,11 @@ interface EmployeesViewProps {
   onAddEmployee: (employee: Employee) => void;
 }
 
+interface FeedbackNotice {
+  type: 'success' | 'error';
+  message: string;
+}
+
 export const EmployeesView: React.FC<EmployeesViewProps> = ({
   selectedRole,
   selectedCompany,
@@ -40,6 +47,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [detailEmployee, setDetailEmployee] = useState<Employee | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackNotice | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newCompany, setNewCompany] = useState<CompanyId>(selectedCompany);
@@ -48,6 +56,12 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const [newChannel, setNewChannel] = useState<TradeChannel>('GT');
   const [newArea, setNewArea] = useState('Jakarta Selatan');
   const [newSalary, setNewSalary] = useState('5800000');
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
   const canManageEmployees =
     selectedRole === 'GM/Direksi' ||
@@ -74,46 +88,105 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     });
   }, [employees, searchQuery, channelFilter, statusFilter]);
 
+  const handleOpenAddModal = () => {
+    setNewCompany(selectedCompany);
+    setFeedback(null);
+    setShowAddModal(true);
+  };
+
   const handleCreateEmployee = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
-    const companyShort = COMPANIES.find((c) => c.id === newCompany)?.shortName ?? 'ARJ';
-    const nextNum = allEmployees.length + 101;
-    const defaultSupervisor =
-      allEmployees.find((emp) => emp.companyId === newCompany && emp.level === 'ASM')?.id ??
-      'EMP-H01';
 
-    const created: Employee = {
-      id: `EMP-NEW-${nextNum}`,
-      nip: `${companyShort.toUpperCase()}-NEW-${nextNum}`,
-      name: newName.trim(),
-      companyId: newCompany,
-      position: newPosition.trim() || 'Sales Representative',
-      level: newLevel,
-      department: newChannel === 'Luck Milk' ? 'Divisi Luck Milk' : `Komersial ${newChannel}`,
-      channel: newChannel,
-      brandUnit: newChannel === 'Luck Milk' ? 'Luck Milk' : undefined,
-      reportsToId: defaultSupervisor,
-      status: 'Aktif',
-      joinDate: '2026-12-17',
-      email: `${newName.trim().toLowerCase().replace(/\s+/g, '.')}@aratajaya-fiktif.co.id`,
-      phone: '0812-0000-8899',
-      baseSalary: Number(newSalary) || 5500000,
-      allowance: 1250000,
-      bpjsDeduction: 175000,
-      leaveQuotaAnnual: 12,
-      leaveUsedAnnual: 0,
-      sigap: { sigap: 85, integritas: 88, gigih: 85, adaptif: 85, profesional: 85 },
-      locationArea: newArea.trim() || 'Jakarta',
-    };
+    const trimmedName = newName.trim();
+    if (!trimmedName) {
+      setFeedback({ type: 'error', message: 'Gagal: Nama lengkap wajib diisi.' });
+      return;
+    }
 
-    onAddEmployee(created);
-    setShowAddModal(false);
-    setNewName('');
+    const parsedSalary = newSalary.trim() === '' ? 0 : Number(newSalary);
+    if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+      setFeedback({
+        type: 'error',
+        message: 'Gagal: Gaji pokok harus berupa angka 0 atau lebih.',
+      });
+      return;
+    }
+
+    try {
+      const companyShort = COMPANIES.find((c) => c.id === newCompany)?.shortName ?? 'ARJ';
+      const nextNum = allEmployees.length + 101;
+      const defaultSupervisor =
+        allEmployees.find((emp) => emp.companyId === newCompany && emp.level === 'ASM')?.id ??
+        'EMP-H01';
+
+      const created: Employee = {
+        id: `EMP-NEW-${nextNum}`,
+        nip: `${companyShort.toUpperCase()}-NEW-${nextNum}`,
+        name: trimmedName,
+        companyId: newCompany,
+        position: newPosition.trim() || 'Sales Representative',
+        level: newLevel,
+        department: newChannel === 'Luck Milk' ? 'Divisi Luck Milk' : `Komersial ${newChannel}`,
+        channel: newChannel,
+        brandUnit: newChannel === 'Luck Milk' ? 'Luck Milk' : undefined,
+        reportsToId: defaultSupervisor,
+        status: 'Aktif',
+        joinDate: '2026-12-17',
+        email: `${trimmedName.toLowerCase().replace(/\s+/g, '.')}@aratajaya-fiktif.co.id`,
+        phone: '0812-0000-8899',
+        baseSalary: parsedSalary,
+        allowance: 1250000,
+        bpjsDeduction: 175000,
+        leaveQuotaAnnual: 12,
+        leaveUsedAnnual: 0,
+        sigap: { sigap: 85, integritas: 88, gigih: 85, adaptif: 85, profesional: 85 },
+        locationArea: newArea.trim() || 'Jakarta',
+      };
+
+      onAddEmployee(created);
+      setShowAddModal(false);
+      setNewName('');
+      setFeedback({
+        type: 'success',
+        message: `Berhasil: ${trimmedName} tersimpan (Gaji Pokok ${formatRupiah(parsedSalary)}).`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat menyimpan.';
+      setFeedback({ type: 'error', message: `Gagal: ${message}` });
+    }
   };
 
   return (
     <div className="space-y-6">
+      {feedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            feedback.type === 'success'
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+              : 'border-rose-300 bg-rose-50 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="rounded p-0.5 hover:bg-black/5"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Toolbar & Filters */}
       <section className="rounded-xl border border-slate-200/80 bg-white p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -164,7 +237,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
           {canManageEmployees && (
             <button
               type="button"
-              onClick={() => setShowAddModal(true)}
+              onClick={handleOpenAddModal}
               className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#132D52] whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4 text-[#D4AF37]" />
@@ -474,7 +547,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleCreateEmployee} className="mt-4 space-y-3.5 text-sm">
+            <form onSubmit={handleCreateEmployee} noValidate className="mt-4 space-y-3.5 text-sm">
               <div>
                 <label className="block text-xs font-semibold text-[#0B1F3A]">
                   Nama Lengkap
@@ -545,10 +618,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                   </label>
                   <input
                     type="number"
-                    min={3000000}
-                    step={100000}
+                    min={0}
+                    step={1}
                     value={newSalary}
                     onChange={(e) => setNewSalary(e.target.value)}
+                    placeholder="Contoh: 850000 atau 1600000"
                     className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs tabular-nums"
                   />
                 </div>
