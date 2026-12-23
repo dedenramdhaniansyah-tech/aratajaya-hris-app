@@ -66,6 +66,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const companyInfo = COMPANIES.find((c) => c.id === selectedCompany) ?? COMPANIES[0];
   const roleMeta = ROLES.find((r) => r.role === selectedRole) ?? ROLES[0];
 
+  const displayEntityName =
+    selectedCompany === 'HOLDING'
+      ? 'PT Arata Jaya Mandiri ( Corp )'
+      : companyInfo.name;
+  const displayRoleTitle = selectedRole === 'GM/Direksi' ? 'GM' : roleMeta.title;
+
   const activeEmployees = employees.filter((e) => e.status !== 'Vacant');
   const vacantEmployees = employees.filter((e) => e.status === 'Vacant');
   const lateAttendance = attendance.filter((a) => a.lateMinutes > 10);
@@ -119,7 +125,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-              <span className="font-semibold text-[#D4AF37]">{companyInfo.name}</span>
+              <span className="font-semibold text-[#D4AF37]">{displayEntityName}</span>
               {selectedCompany === 'AOZORA' && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -144,7 +150,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Ringkasan Eksekutif — {roleMeta.holderName}
             </h2>
             <p className="text-sm text-slate-300">
-              {roleMeta.title} · {roleMeta.scopeNote}
+              {displayRoleTitle} · {roleMeta.scopeNote}
             </p>
           </div>
 
@@ -339,7 +345,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#D4AF37]/25 pt-3 text-xs">
                 <span className="font-mono font-semibold text-[#0B1F3A]">
-                  Sales → ASM → GM/Direksi
+                  Sales → ASM → GM
                 </span>
                 <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-[#8B6B11]">
                   SPV Vacant (Bypass)
@@ -526,7 +532,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <li>
                 <strong className="text-[#0B1F3A]">Bisnis Luck Milk (Aozora):</strong> Aturan khusus{' '}
                 <span className="font-mono font-semibold text-[#8B6B11]">
-                  Sales → ASM → GM/Direksi
+                  Sales → ASM → GM
                 </span>{' '}
                 (SPV Vacant).
               </li>
