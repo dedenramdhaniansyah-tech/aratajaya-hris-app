@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -16,6 +16,9 @@ import {
   calculateLatePenalty,
   formatRupiah,
 } from '../utils/formatters';
+import { compressSelfieForUpload } from '../utils/imageCompressor';
+import { getShiftSchedule } from '../utils/shiftSchedule';
+import { supabase } from '../lib/supabaseClient';
 
 interface AttendanceGpsViewProps {
   selectedRole: UserRole;
@@ -24,6 +27,46 @@ interface AttendanceGpsViewProps {
   employees: Employee[];
   onAddAttendance: (record: AttendanceRecord) => void;
   onVerifyAttendance: (id: string, status: AttendanceRecord['verificationStatus']) => void;
+}
+
+const ATTENDANCE_DATE = '2026-12-17';
+
+function parseHhMm(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+function getIsoWeekFolder(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const utcDate = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const dayNum = utcDate.getUTCDay() || 7;
+  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utcDate.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${utcDate.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function resolveEmployeeShiftStart(emp?: Employee): string {
+  const rawShift = (emp as { shift?: string; shiftCode?: string } | undefined)?.shiftCode
+    ?? (emp as { shift?: string } | undefined)?.shift;
+  if (rawShift) {
+    const schedule = getShiftSchedule(rawShift as never);
+    if (schedule?.startTime) return schedule.startTime;
+  }
+  return '08:00';
+}
+
+function calculateShiftLateMinutes(clockIn: string, shiftStart: string): number {
+  const diff = parseHhMm(clockIn) - parseHhMm(shiftStart);
+  if (diff <= 0) return 0;
+  // Pertahankan kompatibilitas formatter jika shiftStart 08:00, atau hitung langsung selisih menit per shift
+  return shiftStart === '08:00' ? calculateLateMinutes(clockIn) : diff;
+}
+
+async function dataUrlToFile(dataUrl: string, filename: string): Promise<File> {
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  return new File([blob], filename, { type: blob.type || 'image/jpeg' });
 }
 
 export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
@@ -43,6 +86,28 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
   const effectiveSelectedEmpId = activeEmployees.some((e) => e.id === selectedEmpId)
     ? selectedEmpId
     : activeEmployees[0]?.id ?? '';
+
+  const selectedEmployee = useMemo(
+    () => activeEmployees.find((item) => item.id === effectiveSelectedEmpId) ?? activeEmployees[0],
+    [activeEmployees, effectiveSelectedEmpId]
+  );
+
+  const activeShiftStart = useMemo(
+    () => resolveEmployeeShiftStart(selectedEmployee),
+    [selectedEmployee]
+  );
+
+  const alreadyClockedIn = useMemo(
+    () =>
+      attendance.some(
+        (rec) =>
+          rec.employeeId === selectedEmployee?.id &&
+          rec.date === ATTENDANCE_DATE &&
+          Boolean(rec.clockIn)
+      ),
+    [attendance, selectedEmployee?.id]
+  );
+
   const [simulatedClockIn, setSimulatedClockIn] = useState<string>('08:15');
   const [locationLabel, setLocationLabel] = useState<string>(
     `Titik Kunjungan Lapangan ${companyMeta.shortName}`
@@ -53,7 +118,9 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     distance: 32,
   });
   const [capturedPhoto, setCapturedPhoto] = useState<string>(SELFIE_SALES_SAMPLE);
+  const [rawPhotoFile, setRawPhotoFile] = useState<File | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [cameraNote, setCameraNote] = useState<string>('');
   const [previewRecord, setPreviewRecord] = useState<AttendanceRecord | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LATE' | 'ON_TIME'>('ALL');
@@ -61,7 +128,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // GM/Direksi, Finance, and CFO must NOT view employee attendance selfies
   const isExecutiveRestricted =
     selectedRole === 'GM/Direksi' ||
     selectedRole === 'Finance' ||
@@ -72,7 +138,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     selectedRole === 'Head HRD' ||
     selectedRole === 'Supervisor';
 
-  const previewLateMinutes = calculateLateMinutes(simulatedClockIn);
+  const previewLateMinutes = calculateShiftLateMinutes(simulatedClockIn, activeShiftStart);
   const previewPenalty = calculateLatePenalty(previewLateMinutes);
 
   const handleGetRealGps = () => {
@@ -118,6 +184,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       }, 80);
     } catch {
       setCameraActive(false);
+      setRawPhotoFile(null);
       setCapturedPhoto(SELFIE_SALES_SAMPLE);
       setCameraNote('Menggunakan foto swafoto simulasi lapangan.');
     }
@@ -131,7 +198,17 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(videoRef.current, 0, 0, 480, 360);
-        setCapturedPhoto(canvas.toDataURL('image/jpeg', 0.85));
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        setCapturedPhoto(dataUrl);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              setRawPhotoFile(new File([blob], `selfie-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+            }
+          },
+          'image/jpeg',
+          0.85
+        );
       }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
@@ -141,43 +218,97 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     }
   };
 
-  const handleSubmitClockIn = (e: React.FormEvent) => {
+  const uploadCompressedSelfie = async (empId: string): Promise<{ url: string; kb: number | null }> => {
+    const sourceFile = rawPhotoFile ?? (await dataUrlToFile(capturedPhoto, `${empId}.jpg`));
+    const compressed = await compressSelfieForUpload(sourceFile, {
+      maxWidth: 720,
+      maxBytes: 140 * 1024,
+      initialQuality: 0.72,
+      minQuality: 0.4,
+    });
+
+    const weekFolder = getIsoWeekFolder(ATTENDANCE_DATE);
+    const ext = compressed.type === 'image/webp' ? 'webp' : 'jpg';
+    const path = `${weekFolder}/${empId}_masuk_${Date.now()}.${ext}`;
+
+    try {
+      const { error } = await supabase.storage
+        .from('attendance-selfies')
+        .upload(path, compressed, {
+          contentType: compressed.type || 'image/jpeg',
+          upsert: false,
+          cacheControl: '3600',
+        });
+
+      if (!error) {
+        const { data: signed } = await supabase.storage
+          .from('attendance-selfies')
+          .createSignedUrl(path, 60 * 60 * 24);
+        const { data: pub } = supabase.storage
+          .from('attendance-selfies')
+          .getPublicUrl(path);
+        return {
+          url: signed?.signedUrl || pub?.publicUrl || capturedPhoto,
+          kb: Math.round(compressed.size / 1024),
+        };
+      }
+    } catch {
+      // Fallback ke preview lokal jika storage belum siap di mode simulasi
+    }
+
+    return {
+      url: capturedPhoto,
+      kb: Math.round(compressed.size / 1024),
+    };
+  };
+
+  const handleSubmitClockIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    const emp =
-      activeEmployees.find((item) => item.id === effectiveSelectedEmpId) ?? activeEmployees[0];
+    if (alreadyClockedIn || isSubmitting) {
+      setCameraNote('Karyawan ini sudah mencatat absen masuk pada tanggal tersebut.');
+      return;
+    }
+    const emp = selectedEmployee;
     if (!emp) return;
 
-    const lateMinutes = calculateLateMinutes(simulatedClockIn);
-    const penaltyAmount = calculateLatePenalty(lateMinutes);
-    const outOfRadius = coords.distance > companyMeta.radiusMeters;
+    setIsSubmitting(true);
+    try {
+      const lateMinutes = calculateShiftLateMinutes(simulatedClockIn, activeShiftStart);
+      const penaltyAmount = calculateLatePenalty(lateMinutes);
+      const outOfRadius = coords.distance > companyMeta.radiusMeters;
+      const uploaded = await uploadCompressedSelfie(emp.id);
 
-    const newRecord: AttendanceRecord = {
-      id: `ATT-${Date.now().toString().slice(-4)}`,
-      employeeId: emp.id,
-      employeeName: emp.name,
-      companyId: emp.companyId,
-      position: emp.position,
-      channel: emp.channel,
-      date: '2026-12-17',
-      clockIn: simulatedClockIn,
-      clockOut: null,
-      shiftStart: '08:00',
-      lateMinutes,
-      penaltyAmount,
-      latitude: coords.lat,
-      longitude: coords.lng,
-      distanceMeters: coords.distance,
-      locationLabel: locationLabel.trim() || companyMeta.headquarters,
-      selfieUrl: capturedPhoto,
-      verificationStatus: outOfRadius ? 'Luar Radius' : 'Menunggu Verifikasi',
-    };
+      const newRecord: AttendanceRecord = {
+        id: `ATT-${Date.now().toString().slice(-4)}`,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        companyId: emp.companyId,
+        position: emp.position,
+        channel: emp.channel,
+        date: ATTENDANCE_DATE,
+        clockIn: simulatedClockIn,
+        clockOut: null,
+        shiftStart: activeShiftStart,
+        lateMinutes,
+        penaltyAmount,
+        latitude: coords.lat,
+        longitude: coords.lng,
+        distanceMeters: coords.distance,
+        locationLabel: locationLabel.trim() || companyMeta.headquarters,
+        selfieUrl: uploaded.url,
+        verificationStatus: outOfRadius ? 'Luar Radius' : 'Menunggu Verifikasi',
+      };
 
-    onAddAttendance(newRecord);
-    setCameraNote(
-      penaltyAmount > 0
-        ? `Absen tercatat (${simulatedClockIn}). Terlambat ${lateMinutes} menit: potongan Rp5.000 otomatis ditambahkan.`
-        : `Absen tercatat (${simulatedClockIn}). Tepat waktu / dalam toleransi 10 menit.`
-    );
+      onAddAttendance(newRecord);
+      const sizeText = uploaded.kb ? ` (${uploaded.kb} KB)` : '';
+      setCameraNote(
+        penaltyAmount > 0
+          ? `Absen tercatat (${simulatedClockIn}, shift ${activeShiftStart})${sizeText}. Terlambat ${lateMinutes} menit: potongan Rp5.000 otomatis ditambahkan.`
+          : `Absen tercatat (${simulatedClockIn}, shift ${activeShiftStart})${sizeText}. Tepat waktu / dalam toleransi 10 menit.`
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const filteredRecords = attendance.filter((rec) => {
@@ -193,7 +324,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
   return (
     <div className="space-y-6">
       {isExecutiveRestricted ? (
-        /* Executive Summary Banner for GM/Direksi (No Selfie Photos Shown) */
         <section className="rounded-xl border border-slate-200/80 bg-white p-6">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div>
@@ -234,7 +364,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
           </div>
         </section>
       ) : (
-        /* Interactive GPS + Selfie Simulator for Operational & Employee Roles */
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-7">
             <div className="border-b border-slate-100 pb-4">
@@ -248,10 +377,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
               </div>
               <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 <span>Zona waktu: <strong className="text-[#0B1F3A]">Asia/Jakarta</strong> ·</span>
-                <span>Jam masuk 08:00 WIB</span>
-                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-800">
-                  [NEEDS CONFIRMATION]
-                </span>
+                <span>Jam masuk shift <strong className="text-[#0B1F3A]">{activeShiftStart} WIB</strong></span>
                 <span>· Denda telat &gt;10 mnt = <strong className="text-[#0B1F3A]">Rp5.000</strong></span>
               </p>
             </div>
@@ -345,7 +471,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
               >
                 <div className="flex items-center gap-2 font-semibold">
                   <Clock className="h-4 w-4" />
-                  {previewLateMinutes === 0 && <span>Tepat Waktu (Sebelum 08:00 WIB)</span>}
+                  {previewLateMinutes === 0 && <span>Tepat Waktu (Shift {activeShiftStart} WIB)</span>}
                   {previewLateMinutes > 0 && previewLateMinutes <= 10 && (
                     <span>Telat {previewLateMinutes} menit (Dalam toleransi 10 menit)</span>
                   )}
@@ -378,10 +504,17 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 )}
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#132D52]"
+                  disabled={alreadyClockedIn || isSubmitting}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#132D52] disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
                   <MapPin className="h-4 w-4 text-[#D4AF37]" />
-                  <span>Catat Absen Masuk</span>
+                  <span>
+                    {isSubmitting
+                      ? 'Mengompres & Mengupload...'
+                      : alreadyClockedIn
+                      ? 'Absen Masuk Tercatat'
+                      : 'Catat Absen Masuk'}
+                  </span>
                 </button>
               </div>
 
@@ -429,7 +562,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
         </div>
       )}
 
-      {/* Attendance Log Table */}
       <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
           <div>
@@ -462,17 +594,17 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+        <div className="w-full overflow-x-auto">
+          <table className="min-w-[820px] w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
-                <th className="py-3.5 pl-6 pr-4">Karyawan</th>
-                <th className="py-3.5 px-4">Area Kunjungan</th>
-                <th className="py-3.5 px-4 text-right">Masuk</th>
-                <th className="py-3.5 px-4 text-right">Ketepatan</th>
-                <th className="py-3.5 px-4 text-right">Potongan</th>
-                {!isExecutiveRestricted && <th className="py-3.5 px-4">Swafoto</th>}
-                <th className="py-3.5 pl-4 pr-6 text-right">Status Verifikasi</th>
+                <th className="whitespace-nowrap py-3.5 pl-6 pr-4">Karyawan</th>
+                <th className="whitespace-nowrap py-3.5 px-4">Area Kunjungan</th>
+                <th className="whitespace-nowrap py-3.5 px-4 text-right">Masuk</th>
+                <th className="whitespace-nowrap py-3.5 px-4 text-right">Ketepatan</th>
+                <th className="whitespace-nowrap py-3.5 px-4 text-right">Potongan</th>
+                {!isExecutiveRestricted && <th className="whitespace-nowrap py-3.5 px-4">Swafoto</th>}
+                <th className="whitespace-nowrap py-3.5 pl-4 pr-6 text-right">Status Verifikasi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -493,10 +625,10 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                       Jarak {rec.distanceMeters}m dari titik cabang
                     </div>
                   </td>
-                  <td className="py-4 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
+                  <td className="whitespace-nowrap py-4 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
                     {rec.clockIn}
                   </td>
-                  <td className="py-4 px-4 text-right text-xs">
+                  <td className="whitespace-nowrap py-4 px-4 text-right text-xs">
                     {rec.lateMinutes > 10 ? (
                       <span className="inline-block rounded-md bg-rose-50 px-2.5 py-1 font-medium text-rose-700 tabular-nums">
                         Telat {rec.lateMinutes} mnt
@@ -511,7 +643,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                       </span>
                     )}
                   </td>
-                  <td className="py-4 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
+                  <td className="whitespace-nowrap py-4 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
                     {rec.penaltyAmount > 0 ? (
                       <span className="text-rose-700">-{formatRupiah(rec.penaltyAmount)}</span>
                     ) : (
@@ -519,7 +651,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                     )}
                   </td>
                   {!isExecutiveRestricted && (
-                    <td className="py-4 px-4">
+                    <td className="whitespace-nowrap py-4 px-4">
                       <button
                         type="button"
                         onClick={() => setPreviewRecord(rec)}
@@ -530,7 +662,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                       </button>
                     </td>
                   )}
-                  <td className="py-4 pl-4 pr-6 text-right text-xs">
+                  <td className="whitespace-nowrap py-4 pl-4 pr-6 text-right text-xs">
                     {rec.verificationStatus === 'Terverifikasi' ? (
                       <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
                         <CheckCircle2 className="h-3.5 w-3.5" />
@@ -557,7 +689,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
         </div>
       </section>
 
-      {/* Selfie Preview Modal (never rendered for GM/Direksi) */}
       {!isExecutiveRestricted && previewRecord && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#071426]/65 p-4">
           <div className="w-full max-w-md overflow-hidden rounded-xl bg-white shadow-2xl">
