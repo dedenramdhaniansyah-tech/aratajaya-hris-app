@@ -1,60 +1,127 @@
-import React, { useState } from 'react';
-import { CalendarClock, CheckCircle2, Clock, Plus, XCircle } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CalendarClock, CheckCircle2, Clock, Lock, Plus, XCircle } from 'lucide-react';
 import { Employee, LeaveRequest, UserRole } from '../types/hris';
-import { getReportingPathLabel } from '../utils/formatters';
 
 interface LeaveViewProps {
   selectedRole: UserRole;
   employees: Employee[];
   leaves: LeaveRequest[];
+  currentEmployee?: Employee | null;
   onSubmitLeave: (leave: LeaveRequest) => void;
   onDecideLeave: (id: string, status: 'Disetujui' | 'Ditolak', note?: string) => void;
+}
+
+function getWibDatePlusDays(daysToAdd: number): string {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+
+  const year = Number(parts.find((p) => p.type === 'year')?.value ?? '2026');
+  const month = Number(parts.find((p) => p.type === 'month')?.value ?? '12');
+  const day = Number(parts.find((p) => p.type === 'day')?.value ?? '28');
+
+  const utcDate = new Date(Date.UTC(year, month - 1, day + daysToAdd));
+  const y = utcDate.getUTCFullYear();
+  const m = String(utcDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(utcDate.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getWibNowTimestamp(): string {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const hh = get('hour') === '24' ? '00' : get('hour');
+  return `${get('year')}-${get('month')}-${get('day')} ${hh}:${get('minute')}`;
 }
 
 export const LeaveView: React.FC<LeaveViewProps> = ({
   selectedRole,
   employees,
   leaves,
+  currentEmployee,
   onSubmitLeave,
   onDecideLeave,
 }) => {
-  const activeEmployees = employees.filter((e) => e.status !== 'Vacant');
-  const [selectedEmpId, setSelectedEmpId] = useState<string>(
-    activeEmployees[0]?.id ?? 'EMP-Z02'
+  const activeEmployees = useMemo(
+    () => employees.filter((e) => e.status !== 'Vacant'),
+    [employees]
   );
-  const [leaveType, setLeaveType] = useState<LeaveRequest['type']>('Cuti Tahunan');
-  const [startDate, setStartDate] = useState<string>('2026-12-28');
-  const [endDate, setEndDate] = useState<string>('2026-12-29');
-  const [reason, setReason] = useState<string>('');
-  const [feedback, setFeedback] = useState<string>('');
 
-  const effectiveSelectedEmpId = activeEmployees.some((e) => e.id === selectedEmpId)
-    ? selectedEmpId
-    : activeEmployees[0]?.id ?? '';
+  // Wajib minimal H+7 (1 minggu dari hari ini WIB)
+  const minStartDate = useMemo(() => getWibDatePlusDays(7), []);
 
   const selectedEmp =
-    activeEmployees.find((e) => e.id === effectiveSelectedEmpId) ?? activeEmployees[0];
+    currentEmployee && currentEmployee.status !== 'Vacant'
+      ? currentEmployee
+      : activeEmployees[0];
 
-  const routePreview = selectedEmp
-    ? getReportingPathLabel(selectedEmp.companyId, selectedEmp.channel, selectedEmp.brandUnit)
-    : null;
+  const [leaveType, setLeaveType] = useState<LeaveRequest['type']>('Cuti Tahunan');
+  const [startDate, setStartDate] = useState<string>(minStartDate);
+  const [endDate, setEndDate] = useState<string>(minStartDate);
+  const [reason, setReason] = useState<string>('');
+  const [feedback, setFeedback] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string>('');
 
   const canApprove =
     selectedRole === 'Supervisor' ||
     selectedRole === 'Head HRD' ||
     selectedRole === 'HRD Staff' ||
-    selectedRole === 'GM/Direksi';
+    selectedRole === 'GM/Direksi' ||
+    (selectedRole as string) === 'GM';
 
   const calcDays = (start: string, end: string) => {
-    const s = new Date(start).getTime();
-    const e = new Date(end).getTime();
+    const s = new Date(`${start}T00:00:00Z`).getTime();
+    const e = new Date(`${end}T00:00:00Z`).getTime();
     if (Number.isNaN(s) || Number.isNaN(e) || e < s) return 1;
     return Math.max(1, Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1);
   };
 
+  const handleStartDateChange = (nextStart: string) => {
+    setErrorMsg('');
+    setStartDate(nextStart);
+    if (endDate < nextStart) {
+      setEndDate(nextStart);
+    }
+  };
+
+  const handleEndDateChange = (nextEnd: string) => {
+    setErrorMsg('');
+    setEndDate(nextEnd < startDate ? startDate : nextEnd);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFeedback('');
+    setErrorMsg('');
+
     if (!selectedEmp || !reason.trim()) return;
+
+    // Validasi wajib +7 hari dari tanggal hari ini WIB
+    if (startDate < minStartDate) {
+      setErrorMsg(
+        `Tanggal mulai cuti wajib minimal 7 hari dari hari ini (${minStartDate}).`
+      );
+      return;
+    }
+
+    if (endDate < startDate) {
+      setErrorMsg('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+      return;
+    }
 
     const days = calcDays(startDate, endDate);
     const isLuckMilkBypass =
@@ -64,7 +131,7 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
       (selectedEmp.companyId === 'AOZORA' && selectedEmp.channel === 'MT') ||
       selectedEmp.channel === 'MT';
     const approvalRoute = isLuckMilkBypass
-      ? ['ASM (Arman Mahendra)', 'GM/Direksi (Surya Pratama)']
+      ? ['ASM (Arman Mahendra)', 'GM (Surya Pratama)']
       : isModernTrade
       ? ['SPV MT', 'ASM MT', 'SM MT (KJN & Aozora)']
       : ['SPV GT', 'ASM GT', 'SM GT (AJM & AML)'];
@@ -83,16 +150,14 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
       days,
       reason: reason.trim(),
       approvalRoute,
-      currentApproverRole: isLuckMilkBypass ? 'ASM / GM/Direksi' : 'Supervisor',
+      currentApproverRole: isLuckMilkBypass ? 'ASM / GM' : 'Supervisor',
       status: 'Menunggu',
-      submittedAt: '2026-12-17 09:00',
+      submittedAt: getWibNowTimestamp(),
     };
 
     onSubmitLeave(newLeave);
     setReason('');
-    setFeedback(
-      `Pengajuan ${leaveType} untuk ${selectedEmp.name} berhasil dikirim melalui rute ${approvalRoute.join(' → ')}.`
-    );
+    setFeedback(`Pengajuan ${leaveType} untuk ${selectedEmp.name} berhasil dikirim.`);
   };
 
   const remainingQuota = selectedEmp
@@ -106,16 +171,11 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
         {/* Form Pengajuan */}
         <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-7">
           <div className="border-b border-slate-100 pb-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-[#0B1F3A]">
-                Pengajuan Cuti &amp; Izin Karyawan
-              </h2>
-              <span className="rounded border border-[#D4AF37]/50 bg-[#FBF8EE] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#8B6B11]">
-                SIMULASI
-              </span>
-            </div>
+            <h2 className="text-base font-bold text-[#0B1F3A]">
+              Pengajuan Cuti &amp; Izin Karyawan
+            </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Rute persetujuan mengikuti struktur organisasi perusahaan masing-masing secara otomatis (Zona Waktu: Asia/Jakarta).
+              Tanggal mulai cuti wajib minimal 7 hari dari hari ini (Zona Waktu: Asia/Jakarta).
             </p>
           </div>
 
@@ -123,25 +183,21 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-semibold text-[#0B1F3A]">
-                  Pemohon
+                  Identitas Pemohon
                 </label>
-                <select
-                  value={effectiveSelectedEmpId}
-                  onChange={(e) => setSelectedEmpId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-[#0B1F3A]"
-                >
-                  {activeEmployees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.name} (
-                      {emp.companyId === 'AOZORA'
-                        ? emp.channel === 'MT'
-                          ? 'Aozora · Bisnis MT'
-                          : 'Aozora · Bisnis Luck Milk'
-                        : `${emp.companyId} · ${emp.channel}`}
-                      )
-                    </option>
-                  ))}
-                </select>
+                <div className="mt-1 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                  <div>
+                    <div className="text-xs font-bold text-[#0B1F3A]">
+                      {selectedEmp ? selectedEmp.name : 'Akun tidak ditemukan'}
+                    </div>
+                    {selectedEmp && (
+                      <div className="text-[11px] text-slate-500">
+                        {selectedEmp.position} · {selectedEmp.companyId}
+                      </div>
+                    )}
+                  </div>
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#0B1F3A]">
@@ -163,12 +219,14 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="block text-xs font-semibold text-[#0B1F3A]">
-                  Tanggal Mulai
+                  Tanggal Mulai (Min. +7 Hari)
                 </label>
                 <input
                   type="date"
+                  required
+                  min={minStartDate}
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs"
                 />
               </div>
@@ -178,8 +236,10 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
                 </label>
                 <input
                   type="date"
+                  required
+                  min={startDate || minStartDate}
                   value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
+                  onChange={(e) => handleEndDateChange(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs"
                 />
               </div>
@@ -207,25 +267,10 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
               />
             </div>
 
-            {routePreview && (
-              <div
-                className={`rounded-lg border p-3 text-xs ${
-                  routePreview.isLuckMilkBypass
-                    ? 'border-[#D4AF37] bg-[#FBF6E6]'
-                    : 'border-slate-200 bg-slate-50'
-                }`}
-              >
-                <div className="font-bold text-[#0B1F3A]">
-                  Pratinjau Rute Persetujuan Otomatis
-                </div>
-                <div className="mt-1 font-mono text-[11px] font-semibold text-[#0B1F3A]">
-                  {routePreview.summary}
-                </div>
-              </div>
-            )}
-
             <div className="flex flex-wrap items-center justify-between gap-3">
-              {feedback ? (
+              {errorMsg ? (
+                <span className="text-xs font-semibold text-rose-700">{errorMsg}</span>
+              ) : feedback ? (
                 <span className="text-xs font-medium text-emerald-700">{feedback}</span>
               ) : (
                 <span className="text-xs text-slate-500">
@@ -243,13 +288,11 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
           </form>
         </section>
 
-        {/* Right: Quota & Policy Summary */}
+        {/* Right: Quota Summary */}
         <section className="space-y-5 lg:col-span-5">
           <div className="rounded-xl border border-slate-200/80 bg-white p-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[#0B1F3A]">
-                Saldo Cuti Pemohon Terpilih
-              </h3>
+              <h3 className="text-sm font-bold text-[#0B1F3A]">Saldo Cuti Saya</h3>
               <CalendarClock className="h-4 w-4 text-[#B59024]" />
             </div>
             {selectedEmp && (
@@ -265,11 +308,6 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
                     <div className="text-[11px] text-slate-500">Kuota Tahunan</div>
                     <div className="mt-1 font-mono text-lg font-bold tabular-nums text-[#0B1F3A]">
                       {selectedEmp.leaveQuotaAnnual}
-                    </div>
-                    <div className="mt-1">
-                      <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 font-mono text-[8px] font-bold text-amber-800">
-                        [NEEDS CONFIRMATION]
-                      </span>
                     </div>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3">
@@ -287,18 +325,6 @@ export const LeaveView: React.FC<LeaveViewProps> = ({
                 </div>
               </div>
             )}
-          </div>
-
-          <div className="rounded-xl border border-slate-200/80 bg-white p-6 text-xs">
-            <h3 className="text-sm font-bold text-[#0B1F3A]">
-              Ketentuan Cuti &amp; Ketidakhadiran
-            </h3>
-            <ul className="mt-2.5 space-y-2 text-slate-600">
-              <li>1. Cuti tahunan diajukan minimal H-3 sebelum tanggal cuti, kecuali izin sakit mendadak.</li>
-              <li>2. Jalur Modern Trade (<span className="font-semibold text-[#0B1F3A]">KJN &amp; Aozora Bisnis MT</span>) mengikuti rute <span className="font-mono font-semibold text-[#0B1F3A]">Sales → SPV → ASM → SM MT</span>.</li>
-              <li>3. Jalur General Trade (<span className="font-semibold text-[#0B1F3A]">AJM &amp; AML</span>) mengikuti rute <span className="font-mono font-semibold text-[#0B1F3A]">Sales → SPV → ASM → SM GT</span>.</li>
-              <li>4. Unit <span className="font-semibold text-[#0B1F3A]">Bisnis Luck Milk (Aozora)</span> otomatis melewati SPV (Vacant) langsung ke <span className="font-mono font-semibold text-[#0B1F3A]">ASM → GM/Direksi</span>.</li>
-            </ul>
           </div>
         </section>
       </div>
