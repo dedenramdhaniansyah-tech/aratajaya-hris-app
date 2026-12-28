@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabaseClient';
+import { supabase } from '../lib/supabase';
 import { AttendanceRecord, CompanyId, TradeChannel } from '../types/hris';
 
 export const ATTENDANCE_TABLE = 'attendance_records';
