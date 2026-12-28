@@ -18,7 +18,7 @@ import {
 } from '../utils/formatters';
 import { compressSelfieForUpload } from '../utils/imageCompressor';
 import { getShiftSchedule } from '../utils/shiftSchedule';
-import { supabase } from '../lib/supabaseClient';
+import { supabase } from '../lib/supabase';
 
 interface AttendanceGpsViewProps {
   selectedRole: UserRole;
@@ -47,8 +47,9 @@ function getIsoWeekFolder(dateStr: string): string {
 }
 
 function resolveEmployeeShiftStart(emp?: Employee): string {
-  const rawShift = (emp as { shift?: string; shiftCode?: string } | undefined)?.shiftCode
-    ?? (emp as { shift?: string } | undefined)?.shift;
+  const rawShift =
+    (emp as { shift?: string; shiftCode?: string } | undefined)?.shiftCode ??
+    (emp as { shift?: string } | undefined)?.shift;
   if (rawShift) {
     const schedule = getShiftSchedule(rawShift as never);
     if (schedule?.startTime) return schedule.startTime;
@@ -59,7 +60,6 @@ function resolveEmployeeShiftStart(emp?: Employee): string {
 function calculateShiftLateMinutes(clockIn: string, shiftStart: string): number {
   const diff = parseHhMm(clockIn) - parseHhMm(shiftStart);
   if (diff <= 0) return 0;
-  // Pertahankan kompatibilitas formatter jika shiftStart 08:00, atau hitung langsung selisih menit per shift
   return shiftStart === '08:00' ? calculateLateMinutes(clockIn) : diff;
 }
 
@@ -227,6 +227,12 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       minQuality: 0.4,
     });
 
+    const compressedKb = Math.round(compressed.size / 1024);
+
+    if (!supabase) {
+      return { url: capturedPhoto, kb: compressedKb };
+    }
+
     const weekFolder = getIsoWeekFolder(ATTENDANCE_DATE);
     const ext = compressed.type === 'image/webp' ? 'webp' : 'jpg';
     const path = `${weekFolder}/${empId}_masuk_${Date.now()}.${ext}`;
@@ -249,17 +255,14 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
           .getPublicUrl(path);
         return {
           url: signed?.signedUrl || pub?.publicUrl || capturedPhoto,
-          kb: Math.round(compressed.size / 1024),
+          kb: compressedKb,
         };
       }
     } catch {
       // Fallback ke preview lokal jika storage belum siap di mode simulasi
     }
 
-    return {
-      url: capturedPhoto,
-      kb: Math.round(compressed.size / 1024),
-    };
+    return { url: capturedPhoto, kb: compressedKb };
   };
 
   const handleSubmitClockIn = async (e: React.FormEvent) => {
