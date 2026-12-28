@@ -17,7 +17,6 @@ import {
   formatRupiah,
 } from '../utils/formatters';
 import { compressSelfieForUpload } from '../utils/imageCompressor';
-import { getShiftSchedule } from '../utils/shiftSchedule';
 import { supabase } from '../lib/supabase';
 
 interface AttendanceGpsViewProps {
@@ -30,6 +29,15 @@ interface AttendanceGpsViewProps {
 }
 
 const ATTENDANCE_DATE = '2026-12-17';
+
+const SHIFT_START_MAP: Record<string, string> = {
+  PAGI: '08:00',
+  SIANG: '13:00',
+  MALAM: '21:00',
+  SHIFT_1: '07:00',
+  SHIFT_2: '15:00',
+  SHIFT_3: '23:00',
+};
 
 function parseHhMm(hhmm: string): number {
   const [h, m] = hhmm.split(':').map(Number);
@@ -47,12 +55,15 @@ function getIsoWeekFolder(dateStr: string): string {
 }
 
 function resolveEmployeeShiftStart(emp?: Employee): string {
-  const rawShift =
+  const raw =
+    (emp as { shift?: string; shiftCode?: string; shiftStart?: string } | undefined)?.shiftStart ??
     (emp as { shift?: string; shiftCode?: string } | undefined)?.shiftCode ??
     (emp as { shift?: string } | undefined)?.shift;
-  if (rawShift) {
-    const schedule = getShiftSchedule(rawShift as never);
-    if (schedule?.startTime) return schedule.startTime;
+
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim().toUpperCase();
+    if (/^\d{2}:\d{2}$/.test(trimmed)) return trimmed;
+    if (SHIFT_START_MAP[trimmed]) return SHIFT_START_MAP[trimmed];
   }
   return '08:00';
 }
