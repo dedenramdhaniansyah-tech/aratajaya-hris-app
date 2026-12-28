@@ -297,6 +297,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     if (!emp) return;
 
     setIsSubmitting(true);
+    setLockedKeys((prev) => ({ ...prev, [`${emp.id}:${todayDate}`]: true }));
     try {
       const lateMinutes = calculateShiftLateMinutes(simulatedClockIn, activeShiftStart);
       const penaltyAmount = calculateLatePenalty(lateMinutes);
@@ -325,7 +326,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       };
 
       onAddAttendance(newRecord);
-      setLockedKeys((prev) => ({ ...prev, [`${emp.id}:${todayDate}`]: true }));
       const sizeText = uploaded.kb ? ` (${uploaded.kb} KB)` : '';
       setCameraNote(
         penaltyAmount > 0
@@ -531,7 +531,8 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 <button
                   type="submit"
                   disabled={alreadyClockedIn || isSubmitting}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#132D52] disabled:cursor-not-allowed disabled:bg-slate-300"
+                  aria-disabled={alreadyClockedIn || isSubmitting}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#132D52] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
                 >
                   <MapPin className="h-4 w-4 text-[#D4AF37]" />
                   <span>
@@ -688,7 +689,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                       </button>
                     </td>
                   )}
-                  <td className="whitespace-nowrap py-4 pl-4 pr-6 text-right text-xs">
+                  <td className="whitespace-nowrap px-4 py-4 pl-4 pr-6 text-right text-xs">
                     {rec.verificationStatus === 'Terverifikasi' ? (
                       <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
                         <CheckCircle2 className="h-3.5 w-3.5" />
