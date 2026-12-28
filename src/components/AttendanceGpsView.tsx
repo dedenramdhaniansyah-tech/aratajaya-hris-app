@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -79,6 +79,22 @@ function calculateShiftLateMinutes(clockIn: string, shiftStart: string): number 
   return shiftStart === '08:00' ? calculateLateMinutes(clockIn) : diff;
 }
 
+function readLocalClockInLock(storageKey: string): boolean {
+  try {
+    return window.localStorage.getItem(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeLocalClockInLock(storageKey: string): void {
+  try {
+    window.localStorage.setItem(storageKey, '1');
+  } catch {
+    // Abaikan jika storage diblokir browser
+  }
+}
+
 async function dataUrlToFile(dataUrl: string, filename: string): Promise<File> {
   const res = await fetch(dataUrl);
   const blob = await res.blob();
@@ -114,21 +130,32 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     [selectedEmployee]
   );
 
-  const [lockedKeys, setLockedKeys] = useState<Record<string, boolean>>({});
+  const lockStorageKey = useMemo(() => {
+    const empKey = selectedEmployee?.id ?? 'UNKNOWN';
+    return `arata_hris_clockin_${selectedCompany}_${empKey}_${todayDate}`;
+  }, [selectedCompany, selectedEmployee?.id, todayDate]);
+
+  const [localLocked, setLocalLocked] = useState<boolean>(() => readLocalClockInLock(lockStorageKey));
+
+  useEffect(() => {
+    setLocalLocked(readLocalClockInLock(lockStorageKey));
+  }, [lockStorageKey]);
 
   const alreadyClockedIn = useMemo(() => {
+    if (localLocked) return true;
     const empId = selectedEmployee?.id;
-    if (!empId) return false;
-    if (lockedKeys[`${empId}:${todayDate}`] || lockedKeys[`${empId}:${LEGACY_ATTENDANCE_DATE}`]) {
-      return true;
-    }
-    return attendance.some(
-      (rec) =>
-        rec.employeeId === empId &&
-        (rec.date === todayDate || rec.date === LEGACY_ATTENDANCE_DATE) &&
-        Boolean(rec.clockIn)
-    );
-  }, [attendance, lockedKeys, selectedEmployee?.id, todayDate]);
+    const empName = selectedEmployee?.name?.trim().toLowerCase();
+    if (!empId && !empName) return false;
+
+    return attendance.some((rec) => {
+      const sameDate = rec.date === todayDate || rec.date === LEGACY_ATTENDANCE_DATE;
+      if (!sameDate || !rec.clockIn) return false;
+      const sameEmp =
+        (empId && rec.employeeId === empId) ||
+        (empName && rec.employeeName?.trim().toLowerCase() === empName);
+      return Boolean(sameEmp);
+    });
+  }, [attendance, localLocked, selectedEmployee?.id, selectedEmployee?.name, todayDate]);
 
   const [simulatedClockIn, setSimulatedClockIn] = useState<string>('08:15');
   const [locationLabel, setLocationLabel] = useState<string>(
@@ -297,7 +324,9 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     if (!emp) return;
 
     setIsSubmitting(true);
-    setLockedKeys((prev) => ({ ...prev, [`${emp.id}:${todayDate}`]: true }));
+    setLocalLocked(true);
+    writeLocalClockInLock(lockStorageKey);
+
     try {
       const lateMinutes = calculateShiftLateMinutes(simulatedClockIn, activeShiftStart);
       const penaltyAmount = calculateLatePenalty(lateMinutes);
@@ -397,7 +426,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 <h2 className="text-base font-bold text-[#0B1F3A]">
                   Catat Absensi GPS + Swafoto Lapangan
                 </h2>
-                <span className="truncate rounded border border-[#D4AF37]/50 bg-[#FBF8EE] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#8B6B11]">
+                <span className="max-w-full truncate rounded border border-[#D4AF37]/50 bg-[#FBF8EE] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#8B6B11]">
                   {companyMeta.shortName} · SIMULASI
                 </span>
               </div>
