@@ -28,7 +28,7 @@ interface AttendanceGpsViewProps {
   onVerifyAttendance: (id: string, status: AttendanceRecord['verificationStatus']) => void;
 }
 
-const ATTENDANCE_DATE = '2026-12-17';
+const LEGACY_ATTENDANCE_DATE = '2026-12-17';
 
 const SHIFT_START_MAP: Record<string, string> = {
   PAGI: '08:00',
@@ -38,6 +38,11 @@ const SHIFT_START_MAP: Record<string, string> = {
   SHIFT_2: '15:00',
   SHIFT_3: '23:00',
 };
+
+function getTodayIsoDate(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
 
 function parseHhMm(hhmm: string): number {
   const [h, m] = hhmm.split(':').map(Number);
@@ -88,6 +93,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
   onAddAttendance,
   onVerifyAttendance,
 }) => {
+  const todayDate = useMemo(() => getTodayIsoDate(), []);
   const companyMeta = COMPANIES.find((c) => c.id === selectedCompany) ?? COMPANIES[0];
   const activeEmployees = employees.filter((e) => e.status !== 'Vacant');
 
@@ -108,16 +114,21 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     [selectedEmployee]
   );
 
-  const alreadyClockedIn = useMemo(
-    () =>
-      attendance.some(
-        (rec) =>
-          rec.employeeId === selectedEmployee?.id &&
-          rec.date === ATTENDANCE_DATE &&
-          Boolean(rec.clockIn)
-      ),
-    [attendance, selectedEmployee?.id]
-  );
+  const [lockedKeys, setLockedKeys] = useState<Record<string, boolean>>({});
+
+  const alreadyClockedIn = useMemo(() => {
+    const empId = selectedEmployee?.id;
+    if (!empId) return false;
+    if (lockedKeys[`${empId}:${todayDate}`] || lockedKeys[`${empId}:${LEGACY_ATTENDANCE_DATE}`]) {
+      return true;
+    }
+    return attendance.some(
+      (rec) =>
+        rec.employeeId === empId &&
+        (rec.date === todayDate || rec.date === LEGACY_ATTENDANCE_DATE) &&
+        Boolean(rec.clockIn)
+    );
+  }, [attendance, lockedKeys, selectedEmployee?.id, todayDate]);
 
   const [simulatedClockIn, setSimulatedClockIn] = useState<string>('08:15');
   const [locationLabel, setLocationLabel] = useState<string>(
@@ -244,7 +255,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       return { url: capturedPhoto, kb: compressedKb };
     }
 
-    const weekFolder = getIsoWeekFolder(ATTENDANCE_DATE);
+    const weekFolder = getIsoWeekFolder(todayDate);
     const ext = compressed.type === 'image/webp' ? 'webp' : 'jpg';
     const path = `${weekFolder}/${empId}_masuk_${Date.now()}.${ext}`;
 
@@ -299,7 +310,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
         companyId: emp.companyId,
         position: emp.position,
         channel: emp.channel,
-        date: ATTENDANCE_DATE,
+        date: todayDate,
         clockIn: simulatedClockIn,
         clockOut: null,
         shiftStart: activeShiftStart,
@@ -314,6 +325,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       };
 
       onAddAttendance(newRecord);
+      setLockedKeys((prev) => ({ ...prev, [`${emp.id}:${todayDate}`]: true }));
       const sizeText = uploaded.kb ? ` (${uploaded.kb} KB)` : '';
       setCameraNote(
         penaltyAmount > 0
@@ -336,13 +348,13 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
   const verifiedCount = attendance.filter((a) => a.verificationStatus === 'Terverifikasi').length;
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {isExecutiveRestricted ? (
         <section className="rounded-xl border border-slate-200/80 bg-white p-6">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#B59024]">
-                <Lock className="h-4 w-4" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#B59024]">
+                <Lock className="h-4 w-4 shrink-0" />
                 <span>Pembatasan Privasi Peran {selectedRole} — Swafoto Disembunyikan</span>
               </div>
               <h2 className="mt-1 flex flex-wrap items-center gap-2 text-lg font-bold text-[#0B1F3A]">
@@ -351,11 +363,11 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                   SIMULASI
                 </span>
               </h2>
-              <p className="mt-1 text-xs text-slate-500 max-w-2xl">
+              <p className="mt-1 max-w-2xl text-xs text-slate-500">
                 Sesuai kebijakan privasi ARATAJAYA HRIS, peran <strong>{selectedRole}</strong> (GM/Direksi, Finance &amp; CFO) hanya meninjau rekapitulasi ketepatan waktu (Zona Waktu: <strong>Asia/Jakarta</strong>) dan status radius lokasi tanpa menampilkan foto swafoto individu karyawan.
               </p>
             </div>
-            <div className="grid grid-cols-3 gap-3 shrink-0">
+            <div className="grid shrink-0 grid-cols-3 gap-3">
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-center">
                 <div className="text-[11px] text-slate-500">Tepat / Toleransi</div>
                 <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-emerald-700">
@@ -379,14 +391,14 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
         </section>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-7">
+          <section className="min-w-0 rounded-xl border border-slate-200/80 bg-white p-4 sm:p-6 lg:col-span-7">
             <div className="border-b border-slate-100 pb-4">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-[#0B1F3A]">
                   Catat Absensi GPS + Swafoto Lapangan
                 </h2>
-                <span className="rounded border border-[#D4AF37]/50 bg-[#FBF8EE] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#8B6B11]">
-                  SIMULASI
+                <span className="truncate rounded border border-[#D4AF37]/50 bg-[#FBF8EE] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#8B6B11]">
+                  {companyMeta.shortName} · SIMULASI
                 </span>
               </div>
               <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
@@ -419,24 +431,24 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                   <label className="block text-xs font-semibold text-[#0B1F3A]">
                     Jam Clock-In (WIB)
                   </label>
-                  <div className="mt-1.5 flex items-center gap-2">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
                     <input
                       type="time"
                       value={simulatedClockIn}
                       onChange={(e) => setSimulatedClockIn(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]"
                     />
                     <button
                       type="button"
                       onClick={() => setSimulatedClockIn('08:05')}
-                      className="rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                      className="whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
                     >
                       08:05
                     </button>
                     <button
                       type="button"
                       onClick={() => setSimulatedClockIn('08:15')}
-                      className="rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap"
+                      className="whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
                     >
                       08:15
                     </button>
@@ -461,13 +473,13 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                     Status Radius Lokasi
                   </label>
                   <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                    <span className="font-mono text-xs tabular-nums text-[#0B1F3A]">
+                    <span className="truncate font-mono text-xs tabular-nums text-[#0B1F3A]">
                       Jarak {coords.distance}m (Maks {companyMeta.radiusMeters}m)
                     </span>
                     <button
                       type="button"
                       onClick={handleGetRealGps}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B1F3A] hover:text-[#B59024] whitespace-nowrap"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-[#0B1F3A] hover:text-[#B59024]"
                     >
                       <Navigation className="h-3 w-3" />
                       <span>Perbarui GPS</span>
@@ -484,7 +496,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2 font-semibold">
-                  <Clock className="h-4 w-4" />
+                  <Clock className="h-4 w-4 shrink-0" />
                   {previewLateMinutes === 0 && <span>Tepat Waktu (Shift {activeShiftStart} WIB)</span>}
                   {previewLateMinutes > 0 && previewLateMinutes <= 10 && (
                     <span>Telat {previewLateMinutes} menit (Dalam toleransi 10 menit)</span>
@@ -533,22 +545,22 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
               </div>
 
               {cameraNote && (
-                <p className="text-xs font-medium text-[#0B1F3A]">{cameraNote}</p>
+                <p className="break-words text-xs font-medium text-[#0B1F3A]">{cameraNote}</p>
               )}
             </form>
           </section>
 
-          <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-5 flex flex-col">
+          <section className="flex min-w-0 flex-col rounded-xl border border-slate-200/80 bg-white p-4 sm:p-6 lg:col-span-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-bold text-[#0B1F3A]">
                 Pratinjau Swafoto Lapangan
               </h3>
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-slate-600">
                 {simulatedClockIn} WIB
               </span>
             </div>
 
-            <div className="mt-4 relative flex-1 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 min-h-[230px]">
+            <div className="relative mt-4 min-h-[230px] flex-1 overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
               {cameraActive ? (
                 <video
                   ref={videoRef}
@@ -562,7 +574,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                   src={capturedPhoto}
                   alt="Bukti swafoto absensi GPS"
                   referrerPolicy="no-referrer"
-                  className="h-full w-full max-h-[270px] object-cover"
+                  className="h-full max-h-[270px] w-full object-cover"
                 />
               )}
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#071426]/90 via-[#071426]/55 to-transparent p-3.5 text-white">
@@ -577,7 +589,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       )}
 
       <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
           <div>
             <h3 className="text-base font-bold text-[#0B1F3A]">
               Daftar Kehadiran Karyawan
@@ -596,7 +608,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id as 'ALL' | 'LATE' | 'ON_TIME')}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                   statusFilter === tab.id
                     ? 'bg-[#0B1F3A] text-white'
                     : 'text-slate-600 hover:text-[#0B1F3A]'
@@ -609,15 +621,15 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
         </div>
 
         <div className="w-full overflow-x-auto">
-          <table className="min-w-[820px] w-full text-left text-sm">
+          <table className="w-full min-w-[820px] text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
                 <th className="whitespace-nowrap py-3.5 pl-6 pr-4">Karyawan</th>
-                <th className="whitespace-nowrap py-3.5 px-4">Area Kunjungan</th>
-                <th className="whitespace-nowrap py-3.5 px-4 text-right">Masuk</th>
-                <th className="whitespace-nowrap py-3.5 px-4 text-right">Ketepatan</th>
-                <th className="whitespace-nowrap py-3.5 px-4 text-right">Potongan</th>
-                {!isExecutiveRestricted && <th className="whitespace-nowrap py-3.5 px-4">Swafoto</th>}
+                <th className="whitespace-nowrap px-4 py-3.5">Area Kunjungan</th>
+                <th className="whitespace-nowrap px-4 py-3.5 text-right">Masuk</th>
+                <th className="whitespace-nowrap px-4 py-3.5 text-right">Ketepatan</th>
+                <th className="whitespace-nowrap px-4 py-3.5 text-right">Potongan</th>
+                {!isExecutiveRestricted && <th className="whitespace-nowrap px-4 py-3.5">Swafoto</th>}
                 <th className="whitespace-nowrap py-3.5 pl-4 pr-6 text-right">Status Verifikasi</th>
               </tr>
             </thead>
@@ -633,22 +645,22 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                       · {rec.position}
                     </div>
                   </td>
-                  <td className="py-4 px-4 text-xs">
+                  <td className="px-4 py-4 text-xs">
                     <div className="font-medium text-[#0B1F3A]">{rec.locationLabel}</div>
-                    <div className="text-slate-500 tabular-nums">
+                    <div className="tabular-nums text-slate-500">
                       Jarak {rec.distanceMeters}m dari titik cabang
                     </div>
                   </td>
-                  <td className="whitespace-nowrap py-4 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
+                  <td className="whitespace-nowrap px-4 py-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
                     {rec.clockIn}
                   </td>
-                  <td className="whitespace-nowrap py-4 px-4 text-right text-xs">
+                  <td className="whitespace-nowrap px-4 py-4 text-right text-xs">
                     {rec.lateMinutes > 10 ? (
-                      <span className="inline-block rounded-md bg-rose-50 px-2.5 py-1 font-medium text-rose-700 tabular-nums">
+                      <span className="inline-block rounded-md bg-rose-50 px-2.5 py-1 font-medium tabular-nums text-rose-700">
                         Telat {rec.lateMinutes} mnt
                       </span>
                     ) : rec.lateMinutes > 0 ? (
-                      <span className="inline-block rounded-md bg-amber-50 px-2.5 py-1 font-medium text-amber-700 tabular-nums">
+                      <span className="inline-block rounded-md bg-amber-50 px-2.5 py-1 font-medium tabular-nums text-amber-700">
                         Toleransi ({rec.lateMinutes} mnt)
                       </span>
                     ) : (
@@ -657,7 +669,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                       </span>
                     )}
                   </td>
-                  <td className="whitespace-nowrap py-4 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
+                  <td className="whitespace-nowrap px-4 py-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]">
                     {rec.penaltyAmount > 0 ? (
                       <span className="text-rose-700">-{formatRupiah(rec.penaltyAmount)}</span>
                     ) : (
@@ -665,7 +677,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                     )}
                   </td>
                   {!isExecutiveRestricted && (
-                    <td className="whitespace-nowrap py-4 px-4">
+                    <td className="whitespace-nowrap px-4 py-4">
                       <button
                         type="button"
                         onClick={() => setPreviewRecord(rec)}
