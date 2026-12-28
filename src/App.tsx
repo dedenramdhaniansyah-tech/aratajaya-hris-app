@@ -80,6 +80,40 @@ function mapSupabaseEmployees(rows: SupabaseEmployeeRow[]): Employee[] {
   });
 }
 
+function resolveCurrentEmployee(
+  employees: Employee[],
+  selectedRole: UserRole,
+  selectedCompany: CompanyId
+): Employee | null {
+  const active = employees.filter((e) => e.status !== 'Vacant');
+  if (!active.length) return null;
+
+  const roleKeywords: Record<string, string[]> = {
+    'GM/Direksi': ['gm', 'direktur', 'direksi'],
+    GM: ['gm', 'direktur', 'direksi'],
+    'Head HRD': ['head hrd', 'hr manager', 'hrd'],
+    'HRD Staff': ['hrd', 'hr staff', 'personalia'],
+    Supervisor: ['spv', 'supervisor'],
+    Employee: ['sales', 'staff', 'operator', 'driver'],
+  };
+
+  const keywords = roleKeywords[selectedRole as string] ?? [];
+  const inCompany = active.filter(
+    (e) => selectedCompany === 'HOLDING' || e.companyId === selectedCompany
+  );
+  const pool = inCompany.length ? inCompany : active;
+
+  if (keywords.length) {
+    const matched = pool.find((emp) => {
+      const pos = emp.position.toLowerCase();
+      return keywords.some((kw) => pos.includes(kw));
+    });
+    if (matched) return matched;
+  }
+
+  return pool[0];
+}
+
 export default function App() {
   const [activeMenu, setActiveMenu] = useState<MenuKey>('dashboard');
   const [activePayrollTab, setActivePayrollTab] = useState<PayrollSubTab>('payroll-dashboard');
@@ -147,6 +181,11 @@ export default function App() {
       (e) => e.companyId === selectedCompany && matchesAozoraUnit(e.channel)
     );
   }, [employees, selectedCompany, isConsolidatedHolding, aozoraUnitFilter]);
+
+  const currentEmployee = useMemo(
+    () => resolveCurrentEmployee(employees, selectedRole, selectedCompany),
+    [employees, selectedRole, selectedCompany]
+  );
 
   const scopedAttendance = useMemo(() => {
     if (isConsolidatedHolding) return attendance;
@@ -548,6 +587,7 @@ export default function App() {
           selectedRole={selectedRole}
           employees={scopedEmployees}
           leaves={scopedLeaves}
+          currentEmployee={currentEmployee}
           onSubmitLeave={handleSubmitLeave}
           onDecideLeave={handleDecideLeave}
         />
