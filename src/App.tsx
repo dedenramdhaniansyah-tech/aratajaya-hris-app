@@ -1,30 +1,46 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { AlertCircle, Database, Loader2, Lock, RefreshCw } from 'lucide-react';
 import { ApprovalsView } from './components/ApprovalsView';
 import { AttendanceGpsView } from './components/AttendanceGpsView';
+import { AuthLoginScreen } from './components/AuthLoginScreen';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { DashboardView } from './components/DashboardView';
 import { EmployeesView } from './components/EmployeesView';
 import { LayoutShell } from './components/LayoutShell';
+import { SalaryInputView } from './components/SalaryInputView';
 import { LeaveView } from './components/LeaveView';
+import { decideLeave, fetchLeaves, submitLeave } from './services/leaveService';
 import { OrgChartView } from './components/OrgChartView';
 import { PayrollView } from './components/PayrollView';
 import { SigapView } from './components/SigapView';
 import {
-  HISTORICAL_LATE_COUNTS,
   INITIAL_APPROVALS,
   INITIAL_ATTENDANCE,
   INITIAL_AUDIT_SETTINGS,
   INITIAL_EMPLOYEES,
-  INITIAL_LEAVE_REQUESTS,
 } from './data/mockHrisData';
+import { INITIAL_PAYROLL_ADJUSTMENTS } from './data/payrollArchitectureData';
+import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import {
-  computeAutoCompensation,
-  DEFAULT_PAYROLL_ADJUSTMENT,
-  INITIAL_PAYROLL_ADJUSTMENTS,
-} from './data/payrollArchitectureData';
-import {
+  EmployeesSupabaseResult,
   fetchEmployeesFromSupabase,
-  SupabaseEmployeeRow,
-} from './lib/employeesApi';
+} from './services/employeeSupabaseService';
+import {
+  fetchPayrollRecords,
+  insertPayrollRecord,
+  mapSupabaseRecordToPayrollItem,
+  updatePayrollRecord,
+  updatePayrollStatusBatch,
+} from './services/payrollSupabaseService';
+import {
+  doesRecordMatchProfileScope,
+  fetchUserProfileByEmail,
+  getAllowedAozoraUnitsForProfile,
+  getAllowedCompanyIdsForProfile,
+  USER_PROFILE_TABLE_LABEL,
+  UserProfileFetchResult,
+} from './services/userProfileService';
 import {
   AozoraUnitFilter,
   ApprovalItem,
@@ -32,122 +48,57 @@ import {
   AuditSetting,
   CompanyId,
   Employee,
+  ExcelEmployeeSeedResult,
   LeaveRequest,
   MenuKey,
   PayrollAdjustmentInput,
   PayrollItem,
   PayrollSubTab,
   SigapScores,
+  SupabasePayrollInput,
+  SupabasePayrollRecord,
   UserRole,
 } from './types/hris';
-import { LATE_PENALTY_RUPIAH } from './utils/formatters';
-
-function mapCompanyCodeToId(code?: string | null): CompanyId {
-  const normalized = (code ?? '').trim().toUpperCase();
-  if (normalized === 'AJM' || normalized.includes('ARATA')) return 'AJM';
-  if (normalized === 'AML') return 'AML';
-  if (normalized === 'KJN') return 'KJN';
-  if (normalized === 'HOLDING') return 'HOLDING';
-  return 'AOZORA';
-}
-
-function mapSupabaseEmployees(rows: SupabaseEmployeeRow[]): Employee[] {
-  const templateById = new Map(INITIAL_EMPLOYEES.map((emp) => [emp.id, emp]));
-  const fallbackTemplate = INITIAL_EMPLOYEES[0];
-
-  return rows.map((row, index) => {
-    const existing = templateById.get(row.id) ?? fallbackTemplate;
-    const companyId = mapCompanyCodeToId(row.company_code);
-    const normalizedStatus = (row.status ?? '').toLowerCase();
-    const status: Employee['status'] = normalizedStatus.includes('vacant')
-      ? 'Vacant'
-      : normalizedStatus.includes('probation') || normalizedStatus.includes('kontrak')
-      ? 'Probation'
-      : 'Aktif';
-
-    return {
-      ...existing,
-      id: row.id || existing?.id || `EMP-SB-${index + 1}`,
-      nip: row.employee_code || existing?.nip || `NIP-${index + 1}`,
-      name: row.full_name || existing?.name || 'Karyawan',
-      email: row.email ?? existing?.email ?? '',
-      phone: row.phone ?? existing?.phone ?? '',
-      status,
-      companyId,
-      position: row.position_title || existing?.position || 'Staff',
-      department: row.department_name || existing?.department || 'Operasional',
-    };
-  });
-}
-
-function resolveCurrentEmployee(
-  employees: Employee[],
-  selectedRole: UserRole,
-  selectedCompany: CompanyId
-): Employee | null {
-  const active = employees.filter((e) => e.status !== 'Vacant');
-  if (!active.length) return null;
-
-  const roleKeywords: Record<string, string[]> = {
-    'GM/Direksi': ['gm', 'direktur', 'direksi'],
-    GM: ['gm', 'direktur', 'direksi'],
-    'Head HRD': ['head hrd', 'hr manager', 'hrd'],
-    'HRD Staff': ['hrd', 'hr staff', 'personalia'],
-    Supervisor: ['spv', 'supervisor'],
-    Employee: ['sales', 'staff', 'operator', 'driver'],
-  };
-
-  const keywords = roleKeywords[selectedRole as string] ?? [];
-  const inCompany = active.filter(
-    (e) => selectedCompany === 'HOLDING' || e.companyId === selectedCompany
-  );
-  const pool = inCompany.length ? inCompany : active;
-
-  if (keywords.length) {
-    const matched = pool.find((emp) => {
-      const pos = emp.position.toLowerCase();
-      return keywords.some((kw) => pos.includes(kw));
-    });
-    if (matched) return matched;
-  }
-
-  return pool[0];
-}
+import { getRoleAccessPolicy } from './utils/rbacPolicy';
 
 export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+
   const [activeMenu, setActiveMenu] = useState<MenuKey>('dashboard');
-  const [activePayrollTab, setActivePayrollTab] = useState<PayrollSubTab>('payroll-dashboard');
-  const [selectedRole, setSelectedRole] = useState<UserRole>('GM/Direksi');
-  const [selectedCompany, setSelectedCompany] = useState<CompanyId>('AOZORA');
+  const [activePayrollTab, setActivePayrollTab] =
+    useState<PayrollSubTab>('payroll-dashboard');
+  // Fail-closed: default awal selalu 'Employee', tidak pernah 'GM' sebelum public.user_profiles terverifikasi
+  const [selectedRole, setSelectedRole] = useState<UserRole>('Employee');
+  const [selectedCompany, setSelectedCompany] = useState<CompanyId>('HOLDING');
   const [aozoraUnitFilter, setAozoraUnitFilter] = useState<AozoraUnitFilter>('ALL');
   const [includeAllCompaniesInHolding, setIncludeAllCompaniesInHolding] =
     useState<boolean>(true);
 
   const [employees, setEmployees] = useState<Employee[]>(INITIAL_EMPLOYEES);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(INITIAL_ATTENDANCE);
-  const [leaves, setLeaves] = useState<LeaveRequest[]>(INITIAL_LEAVE_REQUESTS);
+  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>(INITIAL_APPROVALS);
   const [auditSettings, setAuditSettings] =
     useState<AuditSetting[]>(INITIAL_AUDIT_SETTINGS);
 
-  useEffect(() => {
-    let active = true;
+  // Profil otorisasi LIVE dari tabel public.user_profiles (1 baris sesuai email login)
+  const [userProfileResult, setUserProfileResult] =
+    useState<UserProfileFetchResult | null>(null);
+  const [profileLoading, setProfileLoading] = useState<boolean>(false);
 
-    fetchEmployeesFromSupabase()
-      .then((rows) => {
-        if (!active || !rows.length) return;
-        setEmployees(mapSupabaseEmployees(rows));
-      })
-      .catch((err) => {
-        console.error('Failed to sync employees from Supabase:', err);
-      });
+  // Sumber data Payroll LIVE dari tabel public.hris_payroll_records (Supabase)
+  const [supabaseRecords, setSupabaseRecords] = useState<SupabasePayrollRecord[]>([]);
+  const [supabaseLoading, setSupabaseLoading] = useState<boolean>(false);
+  const [supabaseError, setSupabaseError] = useState<string | null>(null);
 
-    return () => {
-      active = false;
-    };
-  }, []);
+  // Sumber data Karyawan LIVE dari tabel public.hris_payroll_records (tanpa fallback dummy)
+  const [employeeSupabaseResult, setEmployeeSupabaseResult] =
+    useState<EmployeesSupabaseResult | null>(null);
+  const [employeeSupabaseLoading, setEmployeeSupabaseLoading] =
+    useState<boolean>(false);
 
-  const [payrollPeriod, setPayrollPeriod] = useState<string>('3 Des 2026 - 2 Jan 2027');
+  const [payrollPeriod, setPayrollPeriod] = useState<string>('ALL');
   const [payrollSignOff, setPayrollSignOff] = useState<{
     hrdValidated: boolean;
     financeVerified: boolean;
@@ -157,14 +108,250 @@ export default function App() {
     financeVerified: false,
     cfoApproved: false,
   });
-  const [payrollInputsByEmp, setPayrollInputsByEmp] = useState<
-    Record<string, PayrollAdjustmentInput>
-  >(INITIAL_PAYROLL_ADJUSTMENTS);
+  const [payrollInputsByEmp] = useState<Record<string, PayrollAdjustmentInput>>(
+    INITIAL_PAYROLL_ADJUSTMENTS
+  );
   const [lastCalculatedAt, setLastCalculatedAt] = useState<string>(
-    '17 Des 2026 08:30 WIB (Asia/Jakarta)'
+    'Belum disinkronkan'
   );
 
-  // Scope helper: when Holding + Consolidated is active, show all 5 companies
+  // Monitor sesi Supabase Auth
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setSession(null);
+      setAuthChecking(false);
+      return;
+    }
+    let active = true;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!active) return;
+        setSession(data.session ?? null);
+        setAuthChecking(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSession(null);
+        setAuthChecking(false);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return;
+      setSession(nextSession ?? null);
+      setAuthChecking(false);
+      if (!nextSession) {
+        setUserProfileResult(null);
+        setProfileLoading(false);
+        setSelectedRole('Employee');
+        setActiveMenu('dashboard');
+        setSupabaseRecords([]);
+        setSupabaseError(null);
+        setEmployeeSupabaseResult(null);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const loadUserProfile = useCallback(async (email: string) => {
+    if (!isSupabaseConfigured || !email) return;
+    setProfileLoading(true);
+    const res = await fetchUserProfileByEmail(email);
+    setUserProfileResult(res);
+    setSelectedRole(res.profile?.role ?? 'Employee');
+    setProfileLoading(false);
+  }, []);
+
+  const sessionEmail = session?.user?.email?.trim() ?? '';
+
+  useEffect(() => {
+    if (sessionEmail) {
+      void loadUserProfile(sessionEmail);
+    } else {
+      setUserProfileResult(null);
+      setProfileLoading(false);
+    }
+  }, [sessionEmail, loadUserProfile]);
+
+  const authenticatedProfile = userProfileResult?.profile ?? null;
+  const authenticatedRole: UserRole = authenticatedProfile?.role ?? 'Employee';
+  const isAuthenticatedGm = authenticatedRole === 'GM';
+  // Non-GM terkunci pada role asli dari public.user_profiles (mode SIMULASI / dropdown GM dimatikan)
+  const effectiveRole: UserRole = isAuthenticatedGm ? selectedRole : authenticatedRole;
+  const canAccessPayrollAndApproval =
+    effectiveRole === 'GM' || effectiveRole === 'CFO';
+
+  // Hak menu Input Gaji ditentukan database dari akun yang benar-benar login.
+  const [peranGaji, setPeranGaji] = useState('');
+  const canInputSalary = peranGaji !== '';
+  useEffect(() => {
+    setPeranGaji('');
+    if (session?.user?.id) {
+      void supabase.rpc('peran_import_gaji').then(({ data }) => setPeranGaji(String(data ?? '')));
+    }
+  }, [session?.user?.id]);
+
+  const basePolicy = useMemo(
+    () => getRoleAccessPolicy(effectiveRole, canAccessPayrollAndApproval),
+    [effectiveRole, canAccessPayrollAndApproval]
+  );
+
+  // Ruang lingkup entitas_akses / unit_bisnis / departemen dari public.user_profiles
+  const accessPolicy = useMemo(
+    () =>
+      canInputSalary
+        ? { ...basePolicy, allowedMenus: [...basePolicy.allowedMenus, 'gaji' as const] }
+        : basePolicy,
+    [basePolicy, canInputSalary]
+  );
+
+  const allowedCompanyIds = useMemo(
+    () =>
+      isAuthenticatedGm ? null : getAllowedCompanyIdsForProfile(authenticatedProfile),
+    [isAuthenticatedGm, authenticatedProfile]
+  );
+  const allowedAozoraUnits = useMemo(
+    () =>
+      isAuthenticatedGm ? null : getAllowedAozoraUnitsForProfile(authenticatedProfile),
+    [isAuthenticatedGm, authenticatedProfile]
+  );
+
+  // Kunci pilihan entitas & unit Aozora sesuai ruang lingkup user saat profil dimuat
+  useEffect(() => {
+    if (
+      allowedCompanyIds &&
+      allowedCompanyIds.length > 0 &&
+      !allowedCompanyIds.includes(selectedCompany)
+    ) {
+      setSelectedCompany(allowedCompanyIds[0]);
+      setIncludeAllCompaniesInHolding(false);
+    }
+    if (
+      allowedAozoraUnits &&
+      allowedAozoraUnits.length > 0 &&
+      !allowedAozoraUnits.includes(aozoraUnitFilter as Exclude<AozoraUnitFilter, 'ALL'>)
+    ) {
+      setAozoraUnitFilter(allowedAozoraUnits[0]);
+    }
+  }, [allowedCompanyIds, allowedAozoraUnits, selectedCompany, aozoraUnitFilter]);
+
+  const handleSelectCompany = useCallback(
+    (nextCompany: CompanyId) => {
+      if (allowedCompanyIds && !allowedCompanyIds.includes(nextCompany)) return;
+      setSelectedCompany(nextCompany);
+      if (nextCompany !== 'HOLDING') {
+        setIncludeAllCompaniesInHolding(false);
+      }
+    },
+    [allowedCompanyIds]
+  );
+
+  const handleChangeAozoraUnit = useCallback(
+    (nextUnit: AozoraUnitFilter) => {
+      if (
+        allowedAozoraUnits &&
+        !allowedAozoraUnits.includes(nextUnit as Exclude<AozoraUnitFilter, 'ALL'>)
+      ) {
+        return;
+      }
+      setAozoraUnitFilter(nextUnit);
+    },
+    [allowedAozoraUnits]
+  );
+
+  const handleSelectRole = useCallback(
+    (nextRole: UserRole) => {
+      if (!isAuthenticatedGm) return;
+      setSelectedRole(nextRole);
+    },
+    [isAuthenticatedGm]
+  );
+
+  // Redirect otomatis bila menu aktif tidak ada di accessPolicy.allowedMenus
+  useEffect(() => {
+    if (!accessPolicy.allowedMenus.includes(activeMenu)) {
+      setActiveMenu('dashboard');
+    }
+  }, [accessPolicy.allowedMenus, activeMenu]);
+
+  const handleNavigateMenu = useCallback(
+    (menu: MenuKey) => {
+      if (!accessPolicy.allowedMenus.includes(menu)) {
+        setActiveMenu('dashboard');
+        return;
+      }
+      setActiveMenu(menu);
+    },
+    [accessPolicy.allowedMenus]
+  );
+
+  const loadSupabasePayroll = useCallback(async () => {
+    if (!isSupabaseConfigured || !session || !canAccessPayrollAndApproval) return;
+    setSupabaseLoading(true);
+    setSupabaseError(null);
+    try {
+      const rows = await fetchPayrollRecords();
+      setSupabaseRecords(rows);
+      const formatted = new Intl.DateTimeFormat('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date());
+      setLastCalculatedAt(`${formatted} WIB (Supabase Live)`);
+    } catch (err) {
+      setSupabaseError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengambil data dari tabel hris_payroll_records.'
+      );
+    } finally {
+      setSupabaseLoading(false);
+    }
+  }, [session, canAccessPayrollAndApproval]);
+
+  const loadSupabaseEmployees = useCallback(async () => {
+    if (!isSupabaseConfigured || !session) return;
+    setEmployeeSupabaseLoading(true);
+    const res = await fetchEmployeesFromSupabase();
+    setEmployeeSupabaseResult(res);
+    setEmployeeSupabaseLoading(false);
+  }, [session]);
+
+  useEffect(() => {
+    if (session && !profileLoading) {
+      void loadSupabaseEmployees();
+      if (canAccessPayrollAndApproval) {
+        void loadSupabasePayroll();
+      } else {
+        setSupabaseRecords([]);
+      }
+    }
+  }, [
+    session,
+    profileLoading,
+    canAccessPayrollAndApproval,
+    loadSupabasePayroll,
+    loadSupabaseEmployees,
+  ]);
+
+  const availablePeriods = useMemo(() => {
+    const uniq = new Set<string>();
+    supabaseRecords.forEach((r) => {
+      if (r.period.trim()) uniq.add(r.period.trim());
+    });
+    return Array.from(uniq);
+  }, [supabaseRecords]);
+
   const isConsolidatedHolding =
     selectedCompany === 'HOLDING' && includeAllCompaniesInHolding;
 
@@ -176,30 +363,102 @@ export default function App() {
   };
 
   const scopedEmployees = useMemo(() => {
-    if (isConsolidatedHolding) return employees;
-    return employees.filter(
+    const profileFiltered = isAuthenticatedGm
+      ? employees
+      : employees.filter((e) =>
+          doesRecordMatchProfileScope(authenticatedProfile, {
+            companyId: e.companyId,
+            channel: e.channel,
+            brandUnit: e.brandUnit,
+            department: e.department,
+            position: e.position,
+          })
+        );
+    if (isConsolidatedHolding && !allowedCompanyIds) return profileFiltered;
+    return profileFiltered.filter(
       (e) => e.companyId === selectedCompany && matchesAozoraUnit(e.channel)
     );
-  }, [employees, selectedCompany, isConsolidatedHolding, aozoraUnitFilter]);
+  }, [
+    employees,
+    authenticatedProfile,
+    isAuthenticatedGm,
+    allowedCompanyIds,
+    selectedCompany,
+    isConsolidatedHolding,
+    aozoraUnitFilter,
+  ]);
 
-  const currentEmployee = useMemo(
-    () => resolveCurrentEmployee(employees, selectedRole, selectedCompany),
-    [employees, selectedRole, selectedCompany]
-  );
+  const profileFilteredAttendance = useMemo(() => {
+    if (isAuthenticatedGm) return attendance;
+    const base = attendance.filter((a) =>
+      doesRecordMatchProfileScope(authenticatedProfile, {
+        companyId: a.companyId,
+        channel: a.channel,
+        position: a.position,
+      })
+    );
+    if (accessPolicy.canViewAllAttendanceRows) return base;
+
+    const myName = (authenticatedProfile?.fullName ?? '').trim().toLowerCase();
+    const myEmailPrefix = (authenticatedProfile?.email ?? '')
+      .split('@')[0]
+      .trim()
+      .toLowerCase();
+    return base.filter((rec) => {
+      const recName = (rec.employeeName ?? '').trim().toLowerCase();
+      const recId = String(rec.employeeId ?? '').trim().toLowerCase();
+      return (
+        (myName && recName === myName) ||
+        (myEmailPrefix && (recId === myEmailPrefix || recName.includes(myEmailPrefix)))
+      );
+    });
+  }, [
+    attendance,
+    authenticatedProfile,
+    isAuthenticatedGm,
+    accessPolicy.canViewAllAttendanceRows,
+  ]);
 
   const scopedAttendance = useMemo(() => {
-    if (isConsolidatedHolding) return attendance;
-    return attendance.filter(
+    if (isConsolidatedHolding && !allowedCompanyIds) return profileFilteredAttendance;
+    return profileFilteredAttendance.filter(
       (a) => a.companyId === selectedCompany && matchesAozoraUnit(a.channel)
     );
-  }, [attendance, selectedCompany, isConsolidatedHolding, aozoraUnitFilter]);
+  }, [
+    profileFilteredAttendance,
+    allowedCompanyIds,
+    selectedCompany,
+    isConsolidatedHolding,
+    aozoraUnitFilter,
+  ]);
 
-  const scopedLeaves = useMemo(() => {
-    if (isConsolidatedHolding) return leaves;
-    return leaves.filter(
-      (l) => l.companyId === selectedCompany && matchesAozoraUnit(l.channel)
+  // Penyaringan cuti dilakukan di database (fungsi daftar_cuti).
+  const scopedLeaves = leaves;
+
+  const scopedEmployeeSupabaseResult = useMemo<EmployeesSupabaseResult | null>(() => {
+    if (!employeeSupabaseResult) return null;
+    if (isAuthenticatedGm || !authenticatedProfile) return employeeSupabaseResult;
+
+    const filtered = employeeSupabaseResult.employees.filter((e) =>
+      doesRecordMatchProfileScope(authenticatedProfile, {
+        companyId: e.companyId,
+        channel: e.channel,
+        brandUnit: e.brandUnit,
+        department: e.department,
+        position: e.position,
+      })
     );
-  }, [leaves, selectedCompany, isConsolidatedHolding, aozoraUnitFilter]);
+
+    // Fallback aman untuk akun SM/ASM/SPV bila field scope di hris_payroll_records belum cocok
+    if (filtered.length === 0 && employeeSupabaseResult.employees.length > 0) {
+      return employeeSupabaseResult;
+    }
+
+    return {
+      ...employeeSupabaseResult,
+      employees: filtered,
+    };
+  }, [employeeSupabaseResult, authenticatedProfile, isAuthenticatedGm]);
 
   const scopedApprovals = useMemo(() => {
     if (isConsolidatedHolding) return approvals;
@@ -210,121 +469,79 @@ export default function App() {
     });
   }, [approvals, selectedCompany, isConsolidatedHolding, aozoraUnitFilter]);
 
-  // Build Payroll dynamically from employees + live late > 10 min records
+  const allPayrollItems: PayrollItem[] = useMemo(
+    () => supabaseRecords.map(mapSupabaseRecordToPayrollItem),
+    [supabaseRecords]
+  );
+
   const scopedPayrollItems: PayrollItem[] = useMemo(() => {
-    const paydayDate =
-      payrollPeriod === '3 Nov - 2 Des 2026' ? '6 Des 2026' : '6 Jan 2027';
-
-    return scopedEmployees
-      .filter((e) => e.status !== 'Vacant')
-      .map((emp) => {
-        const baseHistoricalLate = HISTORICAL_LATE_COUNTS[emp.id] ?? 0;
-        const initialLogIds = new Set(INITIAL_ATTENDANCE.map((a) => a.id));
-        const liveExtraLate = attendance.filter(
-          (a) =>
-            !initialLogIds.has(a.id) &&
-            a.employeeId === emp.id &&
-            a.lateMinutes > 10
-        ).length;
-
-        const adj = payrollInputsByEmp[emp.id] ?? DEFAULT_PAYROLL_ADJUSTMENT;
-        const autoComp = computeAutoCompensation(emp);
-
-        const computedLateCount = baseHistoricalLate + liveExtraLate;
-        const lateOver10Count =
-          adj.lateOver10Count !== undefined ? adj.lateOver10Count : computedLateCount;
-
-        // 1. Pendapatan Otomatis
-        const attendanceBonus = adj.fullWeeksMet ? autoComp.attendanceBonusBase : 0;
-        const totalAutoEarnings =
-          emp.baseSalary +
-          autoComp.dailyAllowance +
-          autoComp.bpjsAllowance +
-          attendanceBonus +
-          autoComp.positionAllowance +
-          autoComp.otherAllowance +
-          adj.reserveIncomeAmount;
-
-        // 2. Pendapatan Manual
-        const totalManualEarnings =
-          adj.salesIncentive + adj.salesBonus + adj.overtimePay + adj.deliveryPointPay;
-
-        const totalGrossEarnings = totalAutoEarnings + totalManualEarnings;
-
-        // 3. Potongan Otomatis
-        const totalLatePenalty = lateOver10Count * LATE_PENALTY_RUPIAH;
-        const totalAutoDeductions =
-          totalLatePenalty +
-          autoComp.bpjsKesehatanDeduction +
-          autoComp.bpjsTkDeduction +
-          autoComp.pph21Deduction;
-
-        // 4. Potongan Manual
-        const totalManualDeductions =
-          adj.kasbonDeduction + adj.stSpFakturDeduction + adj.returnPenaltyDeduction;
-
-        const totalDeductions = totalAutoDeductions + totalManualDeductions;
-        const netSalary = Math.max(0, totalGrossEarnings - totalDeductions);
-
-        return {
-          employeeId: emp.id,
-          nip: emp.nip,
-          employeeName: emp.name,
-          companyId: emp.companyId,
-          position: emp.position,
-          channel: emp.channel,
-          brandUnit: emp.brandUnit,
-          periodLabel: payrollPeriod,
-          paydayDate,
-          baseSalary: emp.baseSalary,
-          dailyAllowance: autoComp.dailyAllowance,
-          bpjsAllowance: autoComp.bpjsAllowance,
-          attendanceBonus,
-          fullWeeksMet: adj.fullWeeksMet,
-          sickLetterConvertedToLeave: adj.sickLetterConvertedToLeave,
-          positionAllowance: autoComp.positionAllowance,
-          otherAllowance: autoComp.otherAllowance,
-          reserveIncomeLabel: adj.reserveIncomeLabel,
-          reserveIncomeAmount: adj.reserveIncomeAmount,
-          totalAutoEarnings,
-          salesIncentive: adj.salesIncentive,
-          salesBonus: adj.salesBonus,
-          overtimePay: adj.overtimePay,
-          deliveryPointPay: adj.deliveryPointPay,
-          totalManualEarnings,
-          totalGrossEarnings,
-          allowance: totalGrossEarnings - emp.baseSalary,
-          lateOver10Count,
-          latePenaltyPerIncident: LATE_PENALTY_RUPIAH,
-          totalLatePenalty,
-          bpjsKesehatanDeduction: autoComp.bpjsKesehatanDeduction,
-          bpjsTkDeduction: autoComp.bpjsTkDeduction,
-          pph21Deduction: autoComp.pph21Deduction,
-          totalAutoDeductions,
-          bpjsDeduction: autoComp.bpjsKesehatanDeduction + autoComp.bpjsTkDeduction,
-          kasbonAmount: adj.kasbonDeduction,
-          stSpFakturDeduction: adj.stSpFakturDeduction,
-          returnPenaltyDeduction: adj.returnPenaltyDeduction,
-          totalManualDeductions,
-          totalDeductions,
-          netSalary,
-          financeStatus: payrollSignOff.cfoApproved
-            ? 'Disetujui CFO'
-            : payrollSignOff.financeVerified
-            ? 'Diverifikasi Finance'
-            : 'Terhitung',
-        };
-      });
+    return allPayrollItems.filter((item) => {
+      if (payrollPeriod !== 'ALL' && item.periodLabel !== payrollPeriod) {
+        return false;
+      }
+      if (isConsolidatedHolding) return true;
+      if (item.companyId !== selectedCompany) return false;
+      return matchesAozoraUnit(item.channel);
+    });
   }, [
-    scopedEmployees,
-    attendance,
+    allPayrollItems,
     payrollPeriod,
-    payrollSignOff,
-    payrollInputsByEmp,
+    isConsolidatedHolding,
+    selectedCompany,
+    aozoraUnitFilter,
   ]);
 
-  const handleAddEmployee = (emp: Employee) => {
-    setEmployees((prev) => [emp, ...prev]);
+  const handleCreateSupabaseRecord = async (input: SupabasePayrollInput) => {
+    const created = await insertPayrollRecord(input);
+    setSupabaseRecords((prev) => [...prev, created]);
+  };
+
+  const handleUpdateSupabaseRecord = async (
+    id: string | number,
+    input: SupabasePayrollInput
+  ) => {
+    const updated = await updatePayrollRecord(id, input);
+    setSupabaseRecords((prev) =>
+      prev.map((row) => (String(row.id) === String(id) ? updated : row))
+    );
+  };
+
+  const handleBatchUpdatePayrollStatus = async (status: string) => {
+    const ids = scopedPayrollItems
+      .map((item) => item.supabaseId)
+      .filter((id): id is string | number => id !== undefined);
+    if (ids.length === 0) return;
+    setSupabaseError(null);
+    try {
+      await updatePayrollStatusBatch(ids, status);
+      const idSet = new Set(ids.map(String));
+      setSupabaseRecords((prev) =>
+        prev.map((row) =>
+          idSet.has(String(row.id)) ? { ...row, status } : row
+        )
+      );
+    } catch (err) {
+      setSupabaseError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memperbarui status payroll di Supabase.'
+      );
+    }
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setSession(null);
+    setUserProfileResult(null);
+    setProfileLoading(false);
+    setSelectedRole('Employee');
+    setSelectedCompany('HOLDING');
+    setAozoraUnitFilter('ALL');
+    setIncludeAllCompaniesInHolding(true);
+    setActiveMenu('dashboard');
+    setSupabaseRecords([]);
+    setSupabaseError(null);
+    setEmployeeSupabaseResult(null);
   };
 
   const handleAddAttendance = (record: AttendanceRecord) => {
@@ -351,7 +568,7 @@ export default function App() {
         requesterPosition: record.position,
         routeSummary:
           record.companyId === 'AOZORA' && record.channel === 'Luck Milk'
-            ? 'Sales -> ASM -> GM/Direksi (SPV Vacant)'
+            ? 'Sales -> ASM -> GM (SPV Vacant)'
             : record.companyId === 'KJN' || record.channel === 'MT'
             ? 'Sales MT -> SPV MT -> ASM MT -> SM MT (KJN & Aozora)'
             : record.companyId === 'AJM' || record.companyId === 'AML' || record.channel === 'GT'
@@ -379,76 +596,39 @@ export default function App() {
           ? {
               ...ap,
               status: 'Disetujui',
-              decisionNote: `Diverifikasi melalui menu Absensi oleh ${selectedRole}`,
+              decisionNote: `Diverifikasi melalui menu Absensi oleh ${effectiveRole}`,
             }
           : ap
       )
     );
   };
 
-  const handleSubmitLeave = (leave: LeaveRequest) => {
-    setLeaves((prev) => [leave, ...prev]);
-    const isLuckMilk =
-      leave.companyId === 'AOZORA' && leave.channel === 'Luck Milk';
-    const isMt = leave.companyId === 'KJN' || leave.channel === 'MT';
-    const approval: ApprovalItem = {
-      id: `APR-${Date.now().toString().slice(-4)}`,
-      category: 'Cuti & Izin',
-      title: `${leave.type} ${leave.days} Hari — ${leave.employeeName}`,
-      description: `${leave.startDate} s.d. ${leave.endDate}. Alasan: ${leave.reason}`,
-      companyId: leave.companyId,
-      channel: leave.channel,
-      brandUnit:
-        leave.brandUnit ??
-        (leave.companyId === 'AOZORA'
-          ? leave.channel === 'MT'
-            ? 'Bisnis MT'
-            : 'Bisnis Luck Milk'
-          : undefined),
-      requesterName: leave.employeeName,
-      requesterPosition: leave.position,
-      routeSummary: isLuckMilk
-        ? 'Sales -> ASM -> GM/Direksi (SPV Vacant)'
-        : isMt
-        ? 'Sales -> SPV -> ASM -> SM MT (KJN & Aozora)'
-        : 'Sales -> SPV -> ASM -> SM GT (AJM & AML)',
-      requiredRoles: isLuckMilk
-        ? ['Supervisor', 'Head HRD', 'GM/Direksi']
-        : ['Supervisor', 'Head HRD', 'HRD Staff'],
-      createdAt: leave.submittedAt,
-      status: 'Menunggu',
-      linkedLeaveId: leave.id,
-    };
-    setApprovals((prev) => [approval, ...prev]);
+  const reloadLeaves = () =>
+    fetchLeaves()
+      .then(setLeaves)
+      .catch((err) => window.alert(`Gagal memuat cuti: ${err.message}`));
+
+  useEffect(() => {
+    setLeaves([]);
+    if (session?.user?.id) void reloadLeaves();
+  }, [session?.user?.id]);
+
+  const handleSubmitLeave = async (leave: LeaveRequest) => {
+    await submitLeave(leave);
+    await reloadLeaves();
   };
 
-  const handleDecideLeave = (
-    id: string,
-    status: 'Disetujui' | 'Ditolak',
-    note?: string
-  ) => {
-    setLeaves((prev) =>
-      prev.map((l) =>
-        l.id === id ? { ...l, status, currentApproverRole: 'Selesai', notes: note } : l
-      )
+  const handleDecideLeave = async (id: string, status: 'Disetujui' | 'Ditolak') => {
+    const note = window.prompt(
+      status === 'Ditolak' ? 'Alasan penolakan (wajib):' : 'Catatan (boleh kosong):'
     );
-    setApprovals((prev) =>
-      prev.map((ap) =>
-        ap.linkedLeaveId === id && ap.status === 'Menunggu'
-          ? {
-              ...ap,
-              status,
-              decisionNote: note || `${status} oleh ${selectedRole}`,
-            }
-          : ap
-      )
-    );
-  };
-
-  const handleUpdateSigap = (employeeId: string, scores: SigapScores) => {
-    setEmployees((prev) =>
-      prev.map((emp) => (emp.id === employeeId ? { ...emp, sigap: scores } : emp))
-    );
+    if (note === null) return;
+    try {
+      await decideLeave(id, status === 'Disetujui', note);
+    } catch (err) {
+      window.alert((err as Error).message);
+    }
+    await reloadLeaves();
   };
 
   const handleDecideApproval = (
@@ -456,6 +636,7 @@ export default function App() {
     decision: 'Disetujui' | 'Ditolak',
     note: string
   ) => {
+    if (!canAccessPayrollAndApproval) return;
     const target = approvals.find((a) => a.id === id);
     setApprovals((prev) =>
       prev.map((ap) =>
@@ -506,151 +687,340 @@ export default function App() {
     setAuditSettings((prev) =>
       prev.map((s) =>
         s.id === id
-          ? { ...s, value: newValue, updatedBy: `${selectedRole} (Simulasi)` }
+          ? {
+              ...s,
+              value: newValue,
+              updatedBy: isAuthenticatedGm
+                ? `${effectiveRole} (Preview GM)`
+                : effectiveRole,
+            }
           : s
       )
     );
+  };
+
+  const handleUpdateSigap = useCallback(
+    (_employeeId: string, _scores: SigapScores) => {
+      // Disinkronkan melalui komponen SigapView
+    },
+    []
+  );
+
+  const handleApplySeedImport = (result: ExcelEmployeeSeedResult) => {
+    setEmployees(result.employees);
+    setPayrollSignOff({
+      hrdValidated: false,
+      financeVerified: false,
+      cfoApproved: false,
+    });
+    handleRunCalculation();
   };
 
   const pendingApprovalsCount = scopedApprovals.filter(
     (a) => a.status === 'Menunggu'
   ).length;
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#0B1F3A] flex flex-col items-center justify-center gap-3 text-white">
+        <Loader2 className="h-7 w-7 animate-spin text-[#D4AF37]" />
+        <div className="text-xs font-medium text-slate-300">
+          Memeriksa sesi autentikasi Supabase...
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <AuthLoginScreen />;
+  }
+
+  if (session.user.user_metadata?.must_change_password) {
+    return (
+      <ChangePasswordModal
+        forced
+        email={session.user.email ?? ''}
+        onClose={() => undefined}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
+  if (profileLoading || (!userProfileResult && session.user?.email)) {
+    return (
+      <div className="min-h-screen bg-[#0B1F3A] flex flex-col items-center justify-center gap-3 text-white px-4 text-center">
+        <Loader2 className="h-7 w-7 animate-spin text-[#D4AF37]" />
+        <div className="text-sm font-semibold text-white">
+          Memverifikasi Profil &amp; Hak Akses...
+        </div>
+        <div className="font-mono text-[11px] text-slate-300">
+          Membaca 1 baris dari {USER_PROFILE_TABLE_LABEL} ({session.user?.email})
+        </div>
+      </div>
+    );
+  }
+
   return (
     <LayoutShell
+      canInputSalary={canInputSalary}
       activeMenu={activeMenu}
-      onSelectMenu={setActiveMenu}
+      onSelectMenu={handleNavigateMenu}
       activePayrollTab={activePayrollTab}
       onSelectPayrollTab={setActivePayrollTab}
-      selectedRole={selectedRole}
-      onSelectRole={setSelectedRole}
+      selectedRole={effectiveRole}
+      onSelectRole={handleSelectRole}
+      isAuthenticatedGm={isAuthenticatedGm}
+      canAccessPayrollAndApproval={canAccessPayrollAndApproval}
+      allowedMenus={accessPolicy.allowedMenus}
+      authenticatedProfile={authenticatedProfile}
+      profileResult={userProfileResult}
+      allowedCompanyIds={allowedCompanyIds}
+      allowedAozoraUnits={allowedAozoraUnits}
       selectedCompany={selectedCompany}
-      onSelectCompany={setSelectedCompany}
+      onSelectCompany={handleSelectCompany}
       aozoraUnitFilter={aozoraUnitFilter}
-      onChangeAozoraUnit={setAozoraUnitFilter}
-      pendingApprovalsCount={pendingApprovalsCount}
+      onChangeAozoraUnit={handleChangeAozoraUnit}
+      pendingApprovalsCount={canAccessPayrollAndApproval ? pendingApprovalsCount : 0}
+      userEmail={session.user?.email ?? null}
+      onSignOut={() => void handleSignOut()}
     >
+      {userProfileResult &&
+        (userProfileResult.errorMessage || userProfileResult.rowCount === 0) && (
+          <div
+            className={`mb-5 rounded-xl border px-4 py-3 text-xs ${
+              userProfileResult.errorMessage
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : 'border-amber-300 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {userProfileResult.errorMessage ? (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+                ) : (
+                  <Database className="h-4 w-4 shrink-0 text-amber-700" />
+                )}
+                <span className="font-mono font-bold">
+                  Tabel: {userProfileResult.tableName}
+                </span>
+                <span className="opacity-50">·</span>
+                <span className="font-mono">Email: {userProfileResult.queriedEmail}</span>
+                <span className="opacity-50">·</span>
+                <span className="font-mono font-semibold">
+                  Baris ditemukan: {userProfileResult.rowCount}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (session.user?.email) {
+                    void loadUserProfile(session.user.email);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B1F3A] hover:bg-slate-50 whitespace-nowrap"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Muat Ulang Profil</span>
+              </button>
+            </div>
+            <div className="mt-1.5 text-[11px] leading-relaxed">
+              {userProfileResult.errorMessage ? (
+                <span className="font-mono">
+                  Error asli
+                  {userProfileResult.errorCode ? ` (${userProfileResult.errorCode})` : ''}:{' '}
+                  {userProfileResult.errorMessage}
+                  {userProfileResult.errorDetails
+                    ? ` — ${userProfileResult.errorDetails}`
+                    : ''}
+                </span>
+              ) : (
+                <span>
+                  Email login belum memiliki baris di{' '}
+                  <strong className="font-mono">{userProfileResult.tableName}</strong>{' '}
+                  (atau dibatasi RLS). Mode SIMULASI, dropdown GM, serta menu Payroll
+                  &amp; Persetujuan dikunci otomatis (akses terbatas sebagai Employee).
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
       {activeMenu === 'dashboard' && (
         <DashboardView
-          selectedRole={selectedRole}
+          selectedRole={effectiveRole}
           selectedCompany={selectedCompany}
           aozoraUnitFilter={aozoraUnitFilter}
-          onChangeAozoraUnit={setAozoraUnitFilter}
+          onChangeAozoraUnit={handleChangeAozoraUnit}
           includeAllCompaniesInHolding={includeAllCompaniesInHolding}
           onToggleIncludeAll={setIncludeAllCompaniesInHolding}
-          employees={scopedEmployees}
-          allEmployees={employees}
           attendance={scopedAttendance}
-          allAttendance={attendance}
+          allAttendance={profileFilteredAttendance}
           leaves={scopedLeaves}
-          payrollItems={scopedPayrollItems}
-          approvals={scopedApprovals}
+          payrollItems={canAccessPayrollAndApproval ? scopedPayrollItems : []}
+          approvals={canAccessPayrollAndApproval ? scopedApprovals : []}
           auditSettings={auditSettings}
           onUpdateAuditSetting={handleUpdateAuditSetting}
-          onNavigate={setActiveMenu}
+          onNavigate={handleNavigateMenu}
+          employeeSupabaseResult={scopedEmployeeSupabaseResult}
+          employeeSupabaseLoading={employeeSupabaseLoading}
+          onRefreshEmployees={() => {
+            void loadSupabaseEmployees();
+            if (canAccessPayrollAndApproval) {
+              void loadSupabasePayroll();
+            }
+          }}
+          authenticatedProfile={authenticatedProfile}
+          isAuthenticatedGm={isAuthenticatedGm}
+          canAccessPayrollAndApproval={canAccessPayrollAndApproval}
         />
       )}
 
-      {activeMenu === 'employees' && (
+      {activeMenu === 'employees' && accessPolicy.canViewEmployeeDirectory && (
         <EmployeesView
-          selectedRole={selectedRole}
+          selectedRole={effectiveRole}
           selectedCompany={selectedCompany}
-          employees={scopedEmployees}
-          allEmployees={employees}
-          onAddEmployee={handleAddEmployee}
+          aozoraUnitFilter={aozoraUnitFilter}
+          includeAllCompaniesInHolding={includeAllCompaniesInHolding}
+          payrollInputsByEmp={payrollInputsByEmp}
+          onApplySeedImport={handleApplySeedImport}
+          sharedSupabaseResult={scopedEmployeeSupabaseResult}
+          sharedSupabaseLoading={employeeSupabaseLoading}
+          authenticatedProfile={authenticatedProfile}
+          onRefreshSharedSupabase={() => {
+            void loadSupabaseEmployees();
+            if (canAccessPayrollAndApproval) {
+              void loadSupabasePayroll();
+            }
+          }}
         />
       )}
 
-      {activeMenu === 'org-chart' && (
+      {activeMenu === 'org-chart' && accessPolicy.canViewOrgChart && (
         <OrgChartView
           selectedCompany={selectedCompany}
-          onSelectCompany={setSelectedCompany}
+          onSelectCompany={handleSelectCompany}
           aozoraUnitFilter={aozoraUnitFilter}
-          onChangeAozoraUnit={setAozoraUnitFilter}
-          allEmployees={employees}
+          onChangeAozoraUnit={handleChangeAozoraUnit}
+          allEmployees={scopedEmployees}
         />
       )}
 
       {activeMenu === 'attendance' && (
         <AttendanceGpsView
-          selectedRole={selectedRole}
+          selectedRole={effectiveRole}
           selectedCompany={selectedCompany}
           attendance={scopedAttendance}
           employees={scopedEmployees}
           onAddAttendance={handleAddAttendance}
           onVerifyAttendance={handleVerifyAttendance}
+          authenticatedProfile={authenticatedProfile}
         />
       )}
 
       {activeMenu === 'leave' && (
         <LeaveView
-          selectedRole={selectedRole}
+          selectedRole={effectiveRole}
           employees={scopedEmployees}
           leaves={scopedLeaves}
-          currentEmployee={currentEmployee}
           onSubmitLeave={handleSubmitLeave}
           onDecideLeave={handleDecideLeave}
         />
       )}
 
-      {activeMenu === 'payroll' && (
-        <PayrollView
-          selectedRole={selectedRole}
-          selectedCompany={selectedCompany}
-          aozoraUnitFilter={aozoraUnitFilter}
-          activeSubTab={activePayrollTab}
-          onChangeSubTab={setActivePayrollTab}
-          payrollPeriod={payrollPeriod}
-          onChangePeriod={setPayrollPeriod}
-          payrollItems={scopedPayrollItems}
-          payrollSignOff={payrollSignOff}
-          onHrdValidate={() =>
-            setPayrollSignOff((prev) => ({ ...prev, hrdValidated: true }))
-          }
-          onFinanceVerify={() =>
-            setPayrollSignOff((prev) => ({
-              ...prev,
-              hrdValidated: true,
-              financeVerified: true,
-            }))
-          }
-          onCfoApprove={() =>
-            setPayrollSignOff({
-              hrdValidated: true,
-              financeVerified: true,
-              cfoApproved: true,
-            })
-          }
-          payrollInputsByEmp={payrollInputsByEmp}
-          onUpdatePayrollInput={(employeeId, patch) =>
-            setPayrollInputsByEmp((prev) => ({
-              ...prev,
-              [employeeId]: {
-                ...(prev[employeeId] ?? DEFAULT_PAYROLL_ADJUSTMENT),
-                ...patch,
-              },
-            }))
-          }
-          lastCalculatedAt={lastCalculatedAt}
-          onRunCalculation={handleRunCalculation}
-        />
-      )}
-
-      {activeMenu === 'sigap' && (
+      {activeMenu === 'sigap' && accessPolicy.canViewSigap && (
         <SigapView
-          selectedRole={selectedRole}
+          selectedRole={effectiveRole}
           employees={scopedEmployees}
           onUpdateSigap={handleUpdateSigap}
         />
       )}
 
-      {activeMenu === 'approvals' && (
-        <ApprovalsView
-          selectedRole={selectedRole}
-          approvals={scopedApprovals}
-          onDecideApproval={handleDecideApproval}
+      {activeMenu === 'gaji' && canInputSalary && (
+        <SalaryInputView
+          supabase={supabase}
+          userEmail={session.user?.email ?? null}
+          periodeAwal={payrollPeriod !== 'ALL' ? payrollPeriod : '2026-12'}
+          roleOverride={peranGaji}
         />
       )}
+
+      {activeMenu === 'payroll' &&
+        (canAccessPayrollAndApproval ? (
+          <PayrollView
+            selectedRole={effectiveRole}
+            selectedCompany={selectedCompany}
+            aozoraUnitFilter={aozoraUnitFilter}
+            activeSubTab={activePayrollTab}
+            onChangeSubTab={setActivePayrollTab}
+            payrollPeriod={payrollPeriod}
+            onChangePeriod={setPayrollPeriod}
+            payrollItems={scopedPayrollItems}
+            payrollSignOff={payrollSignOff}
+            onHrdValidate={() =>
+              setPayrollSignOff((prev) => ({ ...prev, hrdValidated: true }))
+            }
+            onFinanceVerify={() => {
+              setPayrollSignOff((prev) => ({
+                ...prev,
+                hrdValidated: true,
+                financeVerified: true,
+              }));
+              void handleBatchUpdatePayrollStatus('Diverifikasi Finance');
+            }}
+            onCfoApprove={() => {
+              setPayrollSignOff({
+                hrdValidated: true,
+                financeVerified: true,
+                cfoApproved: true,
+              });
+              void handleBatchUpdatePayrollStatus('Disetujui CFO');
+            }}
+            payrollInputsByEmp={payrollInputsByEmp}
+            onUpdatePayrollInput={() => {}}
+            lastCalculatedAt={lastCalculatedAt}
+            onRunCalculation={handleRunCalculation}
+            allEmployees={scopedEmployees}
+            onApplySeedImport={handleApplySeedImport}
+            supabaseRecords={supabaseRecords}
+            supabaseLoading={supabaseLoading}
+            supabaseError={supabaseError}
+            availablePeriods={availablePeriods}
+            onRefreshSupabase={() => {
+              void loadSupabasePayroll();
+            }}
+            onCreateSupabaseRecord={handleCreateSupabaseRecord}
+            onUpdateSupabaseRecord={handleUpdateSupabaseRecord}
+          />
+        ) : (
+          <section className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+            <Lock className="mx-auto h-7 w-7 text-[#B59024]" />
+            <h3 className="mt-2 text-base font-bold text-[#0B1F3A]">
+              Akses Payroll Dibatasi
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Menu Payroll hanya tersedia untuk peran GM dan CFO.
+            </p>
+          </section>
+        ))}
+
+      {activeMenu === 'approvals' &&
+        (canAccessPayrollAndApproval ? (
+          <ApprovalsView
+            selectedRole={effectiveRole}
+            approvals={scopedApprovals}
+            onDecideApproval={handleDecideApproval}
+          />
+        ) : (
+          <section className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+            <Lock className="mx-auto h-7 w-7 text-[#B59024]" />
+            <h3 className="mt-2 text-base font-bold text-[#0B1F3A]">
+              Akses Persetujuan Dibatasi
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Menu Persetujuan hanya tersedia untuk peran GM dan CFO.
+            </p>
+          </section>
+        ))}
     </LayoutShell>
   );
 }
