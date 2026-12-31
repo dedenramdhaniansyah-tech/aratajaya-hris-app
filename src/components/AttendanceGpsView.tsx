@@ -1,3 +1,4 @@
+import { fetchGeoRule, locate, RADIUS_M, type GeoRule } from '../utils/geofence';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -44,6 +45,15 @@ function getTodayWibDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getCurrentWibTimeString(): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date());
+}
+
 const CLOCK_IN_LOCK_PREFIX = 'aratajaya_clockin_lock_v1';
 
 function isValidDateString(raw: string | null | undefined): raw is string {
@@ -58,7 +68,11 @@ function buildClockInLockKey(dateKey: string, identifier: string): string {
   return `${CLOCK_IN_LOCK_PREFIX}:${dateKey}:${normalizeIdentifier(identifier)}`;
 }
 
-function removeLocalClockInLock(keys: string[], dateKey: string, candidateIds: ReadonlySet<string>): void {
+function removeLocalClockInLock(
+  keys: string[],
+  dateKey: string,
+  candidateIds: ReadonlySet<string>
+): void {
   if (typeof window === 'undefined') return;
   try {
     for (const key of keys) {
@@ -108,7 +122,10 @@ interface AttendanceGpsViewProps {
   attendance: AttendanceRecord[];
   employees: Employee[];
   onAddAttendance: (record: AttendanceRecord) => void;
-  onVerifyAttendance: (id: string, status: AttendanceRecord['verificationStatus']) => void;
+  onVerifyAttendance: (
+    id: string,
+    status: AttendanceRecord['verificationStatus']
+  ) => void;
   authenticatedProfile?: UserProfileRecord | null;
 }
 
@@ -134,7 +151,6 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     [selectedRole, canAccessPayrollAndApproval]
   );
 
-  const isEmployeeRole = selectedRole === 'Employee';
   const canSelectOtherEmployee = accessPolicy.canSelectOtherEmployeeInAttendance;
   const canViewAllAttendanceRows = accessPolicy.canViewAllAttendanceRows;
 
@@ -148,11 +164,13 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
 
     return (
       activeEmployees.find((emp) => {
+        if (myEmailPrefix && emp.nip === myEmailPrefix) return true;
         const empName = (emp.name ?? '').trim().toLowerCase();
         const empId = String(emp.id ?? '').trim().toLowerCase();
         return (
           (myName && empName === myName) ||
-          (myEmailPrefix && (empId === myEmailPrefix || empName.includes(myEmailPrefix)))
+          (myEmailPrefix &&
+            (empId === myEmailPrefix || empName.includes(myEmailPrefix)))
         );
       }) ?? null
     );
@@ -180,14 +198,16 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     matchedSelfEmployee?.companyId ?? selectedCompany;
   const selfDisplayChannel = matchedSelfEmployee?.channel ?? 'GT';
 
-  const [simulatedClockIn, setSimulatedClockIn] = useState<string>('08:15');
+  const [simulatedClockIn, setSimulatedClockIn] = useState<string>(() =>
+    getCurrentWibTimeString()
+  );
   const [locationLabel, setLocationLabel] = useState<string>(
     `Titik Kunjungan Lapangan ${companyMeta.shortName}`
   );
   const [coords, setCoords] = useState<{ lat: number; lng: number; distance: number }>({
-    lat: companyMeta.lat,
-    lng: companyMeta.lng,
-    distance: 32,
+    lat: 0,
+    lng: 0,
+    distance: 0,
   });
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
@@ -219,6 +239,18 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     selectedRole === 'Supervisor';
 
   const todayWibDate = getTodayWibDateString();
+
+  useEffect(() => {
+    if (isExecutiveRestricted) return;
+    const syncWibClock = () => {
+      if (!cameraActive && !capturedPhoto) {
+        setSimulatedClockIn(getCurrentWibTimeString());
+      }
+    };
+    syncWibClock();
+    const timer = window.setInterval(syncWibClock, 30000);
+    return () => window.clearInterval(timer);
+  }, [isExecutiveRestricted, cameraActive, capturedPhoto]);
 
   const activeTargetEmp = useMemo<Employee | null>(
     () =>
@@ -284,7 +316,12 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     isValidDateString(dbTodayRecord.date) &&
     dbTodayRecord.date.trim() === todayWibDate &&
     Boolean(dbTodayRecord.clockIn?.trim()) &&
-    recordMatchesEmployee(dbTodayRecord, candidateIdSet, targetSelfNameLower, isSelfTarget)
+    recordMatchesEmployee(
+      dbTodayRecord,
+      candidateIdSet,
+      targetSelfNameLower,
+      isSelfTarget
+    )
       ? dbTodayRecord
       : null;
 
@@ -321,12 +358,16 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
               isValidDateString(rec.date) &&
               rec.date.trim() === todayWibDate &&
               Boolean(rec.clockIn?.trim()) &&
-              recordMatchesEmployee(rec, idSetForCheck, targetSelfNameLower, isSelfTarget)
+              recordMatchesEmployee(
+                rec,
+                idSetForCheck,
+                targetSelfNameLower,
+                isSelfTarget
+              )
           ) ?? null;
 
         setDbTodayRecord(matched);
         if (!matched) {
-          // Tidak ada record valid hari ini di database: hapus lock key lokal lama otomatis
           removeLocalClockInLock(lockKeysForCheck, todayWibDate, idSetForCheck);
         }
       })
@@ -370,34 +411,30 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     };
   }, []);
 
-  const handleGetRealGps = () => {
-    if (!navigator.geolocation) {
-      setCoords({
-        lat: Number((companyMeta.lat + 0.0004).toFixed(4)),
-        lng: Number((companyMeta.lng - 0.0003).toFixed(4)),
-        distance: 45,
-      });
-      setCameraNote('Koordinat lokasi cabang simulasi diterapkan.');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCoords({
-          lat: Number(pos.coords.latitude.toFixed(4)),
-          lng: Number(pos.coords.longitude.toFixed(4)),
-          distance: 18,
-        });
-        setCameraNote('Lokasi GPS perangkat berhasil diperbarui.');
-      },
-      () => {
-        setCoords({
-          lat: Number((companyMeta.lat + 0.0005).toFixed(4)),
-          lng: Number((companyMeta.lng + 0.0002).toFixed(4)),
-          distance: 38,
-        });
-        setCameraNote('Koordinat geofence cabang fiktif digunakan.');
+  // Aturan lokasi milik orang yang diabsenkan (NIK dari akun sendiri, atau karyawan terpilih).
+  const targetNik =
+    !canSelectOtherEmployee && /^\d+$/.test(authEmailPrefix) ? authEmailPrefix : activeEmployeeKey;
+
+  const describeRule = (rule: GeoRule) =>
+    rule.mode === 'BEBAS'
+      ? 'Sales: absen di lapangan, GPS tidak diperiksa.'
+      : rule.mode === 'DICATAT'
+      ? 'Boleh absen di kantor mana pun atau di lapangan.'
+      : `Wajib dalam ${RADIUS_M} m dari kantor ${rule.office ?? 'terdekat'}.`;
+
+  const handleGetRealGps = async () => {
+    try {
+      const rule = await fetchGeoRule(targetNik);
+      if (rule.mode === 'BEBAS') {
+        setCameraNote(describeRule(rule));
+        return;
       }
-    );
+      const fix = await locate(rule.mode === 'KANTOR' ? rule.office : null);
+      setCoords(fix);
+      setCameraNote(`${describeRule(rule)} Jarak ke ${fix.office}: ${fix.distance} m.`);
+    } catch (err) {
+      setCameraNote(err instanceof Error ? err.message : 'Lokasi tidak terbaca.');
+    }
   };
 
   useEffect(() => {
@@ -439,12 +476,15 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
   const handleStartCamera = async () => {
     if (isClockedInToday) {
       setCameraNote(
-        `Absen masuk hari ini (${todayWibDate} WIB) sudah tercatat${existingClockInTime ? ` pukul ${existingClockInTime} WIB` : ''}.`
+        `Absen masuk hari ini (${todayWibDate} WIB) sudah tercatat${
+          existingClockInTime ? ` pukul ${existingClockInTime} WIB` : ''
+        }.`
       );
       return;
     }
     stopCameraStream();
     setSubmitError(null);
+    setSimulatedClockIn(getCurrentWibTimeString());
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraActive(false);
       setCapturedPhoto(null);
@@ -461,7 +501,9 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       });
       streamRef.current = stream;
       setCameraActive(true);
-      setCameraNote('Kamera depan aktif. Atur posisi wajah lalu tekan "Ambil Swafoto".');
+      setCameraNote(
+        'Kamera depan aktif. Atur posisi wajah lalu tekan "Ambil Swafoto".'
+      );
       setTimeout(() => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -496,11 +538,15 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     ctx.scale(-1, 1);
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
+    const capturedAtWib = getCurrentWibTimeString();
     capturedCanvasRef.current = canvas;
+    setSimulatedClockIn(capturedAtWib);
     setCapturedPhoto(canvas.toDataURL('image/jpeg', 0.85));
     setSubmitError(null);
     stopCameraStream();
-    setCameraNote('Swafoto asli berhasil direkam. Tekan "Catat Absen Masuk" untuk mengunggah & menyimpan.');
+    setCameraNote(
+      `Swafoto asli berhasil direkam (${capturedAtWib} WIB). Tekan "Catat Absen Masuk" untuk mengunggah & menyimpan.`
+    );
   };
 
   const handleSubmitClockIn = async (e: React.FormEvent) => {
@@ -510,7 +556,9 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
 
     if (isClockedInToday) {
       setCameraNote(
-        `Absen masuk hari ini (${todayWibDate} WIB) sudah tercatat${existingClockInTime ? ` pukul ${existingClockInTime} WIB` : ''}.`
+        `Absen masuk hari ini (${todayWibDate} WIB) sudah tercatat${
+          existingClockInTime ? ` pukul ${existingClockInTime} WIB` : ''
+        }.`
       );
       return;
     }
@@ -535,12 +583,39 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     const channel = emp?.channel ?? selfDisplayChannel;
 
     const todayDate = getTodayWibDateString();
-    const lateMinutes = calculateLateMinutes(simulatedClockIn);
+    const clockInTime = simulatedClockIn || getCurrentWibTimeString();
+    const lateMinutes = calculateLateMinutes(clockInTime);
     const penaltyAmount = calculateLatePenalty(lateMinutes);
-    const outOfRadius = coords.distance > companyMeta.radiusMeters;
-    const verificationStatus: AttendanceRecord['verificationStatus'] = outOfRadius
-      ? 'Luar Radius'
-      : 'Menunggu Verifikasi';
+    setSubmitError(null);
+    let geo = { lat: 0, lng: 0, distance: 0 };
+    let place = 'Lapangan';
+    setSubmitting(true);
+    try {
+      const rule = await fetchGeoRule(targetNik);
+      if (rule.mode !== 'BEBAS') {
+        setSubmitStep('Membaca lokasi GPS...');
+        try {
+          const fix = await locate(rule.mode === 'KANTOR' ? rule.office : null);
+          geo = fix;
+          setCoords(fix);
+          if (fix.distance <= RADIUS_M) place = `Kantor ${fix.office}`;
+          else if (rule.mode === 'KANTOR') {
+            throw new Error(
+              `Anda ${fix.distance} m dari kantor ${fix.office}. Absen hanya bisa dalam ${RADIUS_M} m. Jika GPS meleset, ajukan koreksi ke atasan.`
+            );
+          }
+        } catch (err) {
+          if (rule.mode === 'KANTOR') throw err;
+          place = 'Lokasi tidak terbaca';
+        }
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Lokasi tidak bisa diperiksa.');
+      setSubmitting(false);
+      setSubmitStep('');
+      return;
+    }
+    const verificationStatus: AttendanceRecord['verificationStatus'] = 'Menunggu Verifikasi';
 
     setSubmitting(true);
     try {
@@ -564,21 +639,25 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
         channel,
         workDate: todayDate,
         date: todayDate,
-        clockIn: simulatedClockIn,
+        clockIn: clockInTime,
         clockOut: null,
         shiftStart: '08:00',
         lateMinutes,
         penaltyAmount,
-        latitude: coords.lat,
-        longitude: coords.lng,
-        distanceMeters: coords.distance,
-        locationLabel: locationLabel.trim() || companyMeta.headquarters,
+        latitude: geo.lat,
+        longitude: geo.lng,
+        distanceMeters: geo.distance,
+        locationLabel: [place, locationLabel.trim()].filter(Boolean).join(' · '),
         selfieUrl: uploaded.path,
         verificationStatus,
       });
 
-      const recordedClockIn = savedRecord.clockIn || simulatedClockIn;
-      if (isValidDateString(savedRecord.date) && savedRecord.date.trim() === todayDate) {
+      const recordedClockIn = savedRecord.clockIn || clockInTime;
+      setSimulatedClockIn(recordedClockIn);
+      if (
+        isValidDateString(savedRecord.date) &&
+        savedRecord.date.trim() === todayDate
+      ) {
         setDbTodayRecord(savedRecord);
       } else {
         setDbTodayRecord(null);
@@ -618,7 +697,8 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
       const recId = String(rec.employeeId ?? '').trim().toLowerCase();
       return (
         (myName && recName === myName) ||
-        (myEmailPrefix && (recId === myEmailPrefix || recName.includes(myEmailPrefix)))
+        (myEmailPrefix &&
+          (recId === myEmailPrefix || recName.includes(myEmailPrefix)))
       );
     });
   }, [attendance, canViewAllAttendanceRows, authenticatedProfile]);
@@ -629,7 +709,9 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
     return true;
   });
 
-  const onTimeCount = scopedAttendanceRows.filter((a) => a.lateMinutes <= 10).length;
+  const onTimeCount = scopedAttendanceRows.filter(
+    (a) => a.lateMinutes <= 10
+  ).length;
   const lateCount = scopedAttendanceRows.filter((a) => a.lateMinutes > 10).length;
   const verifiedCount = scopedAttendanceRows.filter(
     (a) => a.verificationStatus === 'Terverifikasi'
@@ -643,7 +725,9 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
             <div>
               <div className="flex items-center gap-2 text-xs font-semibold text-[#B59024]">
                 <Lock className="h-4 w-4" />
-                <span>Pembatasan Privasi Peran {selectedRole} — Swafoto Disembunyikan</span>
+                <span>
+                  Pembatasan Privasi Peran {selectedRole} — Swafoto Disembunyikan
+                </span>
               </div>
               <h2 className="mt-1 flex flex-wrap items-center gap-2 text-lg font-bold text-[#0B1F3A]">
                 <span>Ringkasan Kepatuhan Absensi Karyawan</span>
@@ -652,7 +736,11 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 </span>
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-500">
-                Sesuai kebijakan privasi ARATAJAYA HRIS, peran <strong>{selectedRole}</strong> (GM, Finance &amp; CFO) hanya meninjau rekapitulasi ketepatan waktu (Zona Waktu: <strong>Asia/Jakarta</strong>) dan status radius lokasi tanpa menampilkan foto swafoto individu karyawan.
+                Sesuai kebijakan privasi ARATAJAYA HRIS, peran{' '}
+                <strong>{selectedRole}</strong> (GM, Finance &amp; CFO) hanya
+                meninjau rekapitulasi ketepatan waktu (Zona Waktu:{' '}
+                <strong>Asia/Jakarta</strong>) dan status radius lokasi tanpa
+                menampilkan foto swafoto individu karyawan.
               </p>
             </div>
             <div className="grid shrink-0 grid-cols-3 gap-3">
@@ -723,7 +811,8 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                     Belum Ada Swafoto
                   </p>
                   <p className="mt-1 max-w-[220px] text-[11px] leading-relaxed text-slate-400">
-                    Tekan tombol di bawah untuk membuka kamera dan mengambil swafoto asli sebelum absen masuk.
+                    Tekan tombol di bawah untuk membuka kamera dan mengambil swafoto
+                    asli sebelum absen masuk.
                   </p>
                 </div>
               )}
@@ -731,7 +820,7 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
               <div className="pointer-events-none absolute inset-x-0 bottom-16 bg-gradient-to-t from-[#071426]/90 via-[#071426]/55 to-transparent px-3.5 pb-3 pt-8 text-white">
                 <div className="text-xs font-semibold">{locationLabel}</div>
                 <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[#D4AF37]">
-                  Radius {coords.distance}m · {simulatedClockIn} WIB
+                  {simulatedClockIn} WIB
                 </div>
               </div>
 
@@ -793,20 +882,28 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
                 </span>
               </div>
               <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                <span>Zona waktu: <strong className="text-[#0B1F3A]">Asia/Jakarta</strong> ·</span>
-                <span>Jam masuk 08:00 WIB</span>
-                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-800">
-                  [NEEDS CONFIRMATION]
+                <span>
+                  Zona waktu: <strong className="text-[#0B1F3A]">Asia/Jakarta</strong>{' '}
+                  ·
                 </span>
-                <span>· Denda telat &gt;10 mnt = <strong className="text-[#0B1F3A]">Rp5.000</strong></span>
+                <span>Jam masuk 08:00 WIB</span>
+                <span>
+                  · Denda telat &gt;10 mnt ={' '}
+                  <strong className="text-[#0B1F3A]">Rp5.000</strong>
+                </span>
               </p>
             </div>
 
-            <form onSubmit={(e) => void handleSubmitClockIn(e)} className="mt-5 space-y-4">
+            <form
+              onSubmit={(e) => void handleSubmitClockIn(e)}
+              className="mt-5 space-y-4"
+            >
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1F3A]">
-                    {canSelectOtherEmployee ? 'Nama Karyawan' : 'Identitas Akun Absen'}
+                    {canSelectOtherEmployee
+                      ? 'Nama Karyawan'
+                      : 'Identitas Akun Absen'}
                   </label>
                   {canSelectOtherEmployee ? (
                     <select
@@ -837,353 +934,275 @@ export const AttendanceGpsView: React.FC<AttendanceGpsViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1F3A]">
-                    Jam Clock-In (WIB)
+                    Waktu Absen Masuk (WIB Real-Time)
                   </label>
-                  <div className="mt-1.5 flex items-center gap-2">
+                  <div className="relative mt-1.5">
                     <input
                       type="time"
                       value={simulatedClockIn}
                       onChange={(e) => setSimulatedClockIn(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs font-semibold tabular-nums text-[#0B1F3A]"
+                      disabled={submitting || isClockedInToday}
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs font-semibold text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none disabled:bg-slate-50"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setSimulatedClockIn('08:05')}
-                      className="whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
-                    >
-                      08:05
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSimulatedClockIn('08:15')}
-                      className="whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
-                    >
-                      08:15
-                    </button>
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-[#0B1F3A]">
-                    Lokasi Kunjungan / Cabang
-                  </label>
-                  <input
-                    type="text"
-                    value={locationLabel}
-                    onChange={(e) => setLocationLabel(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-[#0B1F3A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#0B1F3A]">
-                    Status Radius Lokasi
-                  </label>
-                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                    <span className="font-mono text-xs tabular-nums text-[#0B1F3A]">
-                      Jarak {coords.distance}m (Maks {companyMeta.radiusMeters}m)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleGetRealGps}
-                      className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-[#0B1F3A] hover:text-[#B59024]"
-                    >
-                      <Navigation className="h-3 w-3" />
-                      <span>Perbarui GPS</span>
-                    </button>
-                  </div>
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0B1F3A]">
+                  Lokasi / Outlet / Titik Kunjungan
+                </label>
+                <input
+                  type="text"
+                  value={locationLabel}
+                  onChange={(e) => setLocationLabel(e.target.value)}
+                  disabled={submitting || isClockedInToday}
+                  className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none disabled:bg-slate-50"
+                />
               </div>
 
-              <div
-                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3 text-xs ${
-                  previewPenalty > 0
-                    ? 'border-rose-200 bg-rose-50 text-rose-800'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                }`}
-              >
-                <div className="flex items-center gap-2 font-semibold">
-                  <Clock className="h-4 w-4" />
-                  {previewLateMinutes === 0 && <span>Tepat Waktu (Sebelum 08:00 WIB)</span>}
-                  {previewLateMinutes > 0 && previewLateMinutes <= 10 && (
-                    <span>Telat {previewLateMinutes} menit (Dalam toleransi 10 menit)</span>
-                  )}
-                  {previewLateMinutes > 10 && (
-                    <span>Telat {previewLateMinutes} menit (&gt;10 menit batas toleransi)</span>
-                  )}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-slate-600">
+                  <MapPin className="h-4 w-4 text-[#0B1F3A]" />
+                  <span className="font-mono tabular-nums">
+                    {coords.lat ? `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)} · Jarak ${coords.distance}m` : 'Lokasi diperiksa saat absen'}
+                  </span>
                 </div>
-                <div className="font-mono font-bold tabular-nums">
-                  Potongan: {formatRupiah(previewPenalty)}
-                </div>
-              </div>
-
-              {submitError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                  <span className="break-words">{submitError}</span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
-                  type="submit"
-                  disabled={submitting || isClockedInToday || checkingTodayLock || !capturedPhoto}
-                  className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-5 py-3 text-xs font-semibold disabled:cursor-not-allowed sm:w-auto ${
-                    isClockedInToday
-                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'bg-[#0B1F3A] text-white hover:bg-[#132D52] disabled:opacity-60'
-                  }`}
+                  type="button"
+                  onClick={handleGetRealGps}
+                  disabled={submitting || isClockedInToday}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B1F3A] hover:bg-slate-100 disabled:opacity-60"
                 >
-                  {isClockedInToday ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  ) : submitting || checkingTodayLock ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-[#D4AF37]" />
-                  ) : (
-                    <MapPin className="h-4 w-4 text-[#D4AF37]" />
-                  )}
-                  <span>
-                    {isClockedInToday
-                      ? 'Absen Masuk Tercatat'
-                      : submitting
-                      ? submitStep || 'Menyimpan Absensi...'
-                      : checkingTodayLock
-                      ? 'Memeriksa status absensi...'
-                      : 'Catat Absen Masuk'}
-                  </span>
+                  <Navigation className="h-3.5 w-3.5" />
+                  <span>Ambil GPS</span>
                 </button>
-                {isClockedInToday ? (
-                  <span className="text-[11px] font-medium text-emerald-700">
-                    Absen masuk hari ini ({todayWibDate} WIB) sudah tercatat
-                    {existingClockInTime ? ` pukul ${existingClockInTime} WIB` : ''}.
-                  </span>
-                ) : (
-                  !capturedPhoto &&
-                  !submitting &&
-                  !checkingTodayLock && (
-                    <span className="text-[11px] text-amber-700">
-                      Ambil swafoto asli dari kamera terlebih dahulu.
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-[#B59024]" />
+                  {previewLateMinutes > 10 ? (
+                    <span className="font-semibold text-rose-700">
+                      Terlambat {previewLateMinutes} menit · Potongan{' '}
+                      {formatRupiah(previewPenalty)}
                     </span>
-                  )
+                  ) : (
+                    <span className="font-semibold text-emerald-700">
+                      Tepat waktu / dalam toleransi 10 menit · Potongan Rp0
+                    </span>
+                  )}
+                </div>
+                {checkingTodayLock && (
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Cek status hari ini...
+                  </span>
                 )}
               </div>
 
-              {cameraNote && (
-                <p className="text-xs font-medium text-[#0B1F3A] break-words">{cameraNote}</p>
+              {submitError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>{submitError}</span>
+                </div>
               )}
+
+              {cameraNote && !submitError && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-600">
+                  {cameraNote}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting || isClockedInToday || checkingTodayLock}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#132D52] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-[#D4AF37]" />
+                    <span>{submitStep || 'Menyimpan absensi...'}</span>
+                  </>
+                ) : isClockedInToday ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    <span>
+                      Sudah Absen Masuk Hari Ini (
+                      {existingClockInTime || simulatedClockIn} WIB)
+                    </span>
+                  </>
+                ) : (
+                  <span>Catat Absen Masuk</span>
+                )}
+              </button>
             </form>
           </section>
         </div>
       )}
 
-      {/* Attendance Log Table */}
-      <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
+      <section className="rounded-xl border border-slate-200/80 bg-white p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
             <h3 className="text-base font-bold text-[#0B1F3A]">
-              {canViewAllAttendanceRows
-                ? 'Daftar Kehadiran Karyawan'
-                : 'Riwayat Kehadiran Saya'}
+              Riwayat Absensi GPS &amp; Verifikasi
             </h3>
             <p className="text-xs text-slate-500">
-              Menampilkan {filteredRecords.length} catatan kehadiran
+              Menampilkan {filteredRecords.length} dari {scopedAttendanceRows.length}{' '}
+              catatan ({todayWibDate} · WIB)
             </p>
           </div>
-          <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
-            {[
-              { id: 'ALL', label: 'Semua' },
-              { id: 'ON_TIME', label: 'Tepat / Toleransi' },
-              { id: 'LATE', label: 'Telat >10 mnt' },
-            ].map((tab) => (
+          <div className="flex items-center gap-1.5">
+            {(['ALL', 'ON_TIME', 'LATE'] as const).map((mode) => (
               <button
-                key={tab.id}
+                key={mode}
                 type="button"
-                onClick={() => setStatusFilter(tab.id as 'ALL' | 'LATE' | 'ON_TIME')}
-                className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  statusFilter === tab.id
+                onClick={() => setStatusFilter(mode)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  statusFilter === mode
                     ? 'bg-[#0B1F3A] text-white'
-                    : 'text-slate-600 hover:text-[#0B1F3A]'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {tab.label}
+                {mode === 'ALL'
+                  ? 'Semua'
+                  : mode === 'ON_TIME'
+                  ? 'Tepat Waktu'
+                  : 'Terlambat'}
               </button>
             ))}
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[680px] text-left text-sm">
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
-                <th className="py-3.5 pl-4 pr-3 sm:pl-6 sm:pr-4">Karyawan</th>
-                <th className="px-3 py-3.5 sm:px-4">Area Kunjungan</th>
-                <th className="px-3 py-3.5 text-right sm:px-4">Masuk</th>
-                <th className="px-3 py-3.5 text-right sm:px-4">Ketepatan</th>
-                <th className="px-3 py-3.5 text-right sm:px-4">Potongan</th>
-                {!isExecutiveRestricted && <th className="px-3 py-3.5 sm:px-4">Swafoto</th>}
-                <th className="py-3.5 pl-3 pr-4 text-right sm:pl-4 sm:pr-6">Status Verifikasi</th>
+              <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th className="py-2.5 pr-3">Karyawan</th>
+                <th className="px-3 py-2.5">Tanggal &amp; Jam</th>
+                <th className="px-3 py-2.5">Lokasi &amp; Radius</th>
+                <th className="px-3 py-2.5">Keterlambatan</th>
+                <th className="px-3 py-2.5">Status</th>
+                <th className="py-2.5 pl-3 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRecords.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={isExecutiveRestricted ? 6 : 7}
-                    className="py-8 text-center text-xs text-slate-500"
-                  >
-                    {isEmployeeRole
-                      ? 'Belum ada catatan kehadiran untuk akun Anda.'
-                      : 'Belum ada catatan kehadiran yang sesuai filter.'}
+              {filteredRecords.map((rec) => (
+                <tr key={rec.id} className="hover:bg-slate-50/70">
+                  <td className="py-3 pr-3">
+                    <div className="font-semibold text-[#0B1F3A]">
+                      {rec.employeeName}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {rec.position} · {rec.companyId}
+                    </div>
                   </td>
-                </tr>
-              ) : (
-                filteredRecords.map((rec) => (
-                  <tr key={rec.id} className="hover:bg-slate-50/80">
-                    <td className="py-4 pl-4 pr-3 sm:pl-6 sm:pr-4">
-                      <div className="font-semibold text-[#0B1F3A]">{rec.employeeName}</div>
-                      <div className="text-xs text-slate-500">
-                        {rec.companyId === 'AOZORA'
-                          ? `Aozora (${rec.channel === 'MT' ? 'Bisnis MT' : 'Bisnis Luck Milk'})`
-                          : rec.companyId}{' '}
-                        · {rec.position}
-                      </div>
-                    </td>
-                    <td className="px-3 py-4 text-xs sm:px-4">
-                      <div className="font-medium text-[#0B1F3A]">{rec.locationLabel}</div>
-                      <div className="tabular-nums text-slate-500">
-                        Jarak {rec.distanceMeters}m dari titik cabang
-                      </div>
-                    </td>
-                    <td className="px-3 py-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A] sm:px-4">
-                      {rec.clockIn}
-                    </td>
-                    <td className="px-3 py-4 text-right text-xs sm:px-4">
-                      {rec.lateMinutes > 10 ? (
-                        <span className="inline-block rounded-md bg-rose-50 px-2.5 py-1 font-medium tabular-nums text-rose-700">
-                          Telat {rec.lateMinutes} mnt
-                        </span>
-                      ) : rec.lateMinutes > 0 ? (
-                        <span className="inline-block rounded-md bg-amber-50 px-2.5 py-1 font-medium tabular-nums text-amber-700">
-                          Toleransi ({rec.lateMinutes} mnt)
-                        </span>
-                      ) : (
-                        <span className="inline-block rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
-                          Tepat Waktu
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-4 text-right font-mono text-xs font-semibold tabular-nums text-[#0B1F3A] sm:px-4">
-                      {rec.penaltyAmount > 0 ? (
-                        <span className="text-rose-700">-{formatRupiah(rec.penaltyAmount)}</span>
-                      ) : (
-                        <span className="text-slate-400">Rp0</span>
-                      )}
-                    </td>
-                    {!isExecutiveRestricted && (
-                      <td className="px-3 py-4 sm:px-4">
+                  <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
+                    <div>{rec.date}</div>
+                    <div className="font-semibold text-[#0B1F3A]">
+                      {rec.clockIn} WIB
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 text-slate-600">
+                    <div>{rec.locationLabel}</div>
+                    <div className="font-mono text-[11px] text-slate-500">
+                      {rec.distanceMeters}m
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 font-mono tabular-nums">
+                    {rec.lateMinutes > 10 ? (
+                      <span className="font-semibold text-rose-700">
+                        +{rec.lateMinutes} mnt ({formatRupiah(rec.penaltyAmount)})
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700">Tepat / Toleransi</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-3">
+                    <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-[#0B1F3A]">
+                      {rec.verificationStatus}
+                    </span>
+                  </td>
+                  <td className="py-3 pl-3 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      {!isExecutiveRestricted && rec.selfieUrl && (
                         <button
                           type="button"
                           onClick={() => setPreviewRecord(rec)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-[#0B1F3A] hover:bg-slate-100"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-[#0B1F3A] hover:bg-slate-100"
                         >
                           <Eye className="h-3.5 w-3.5" />
-                          <span>Lihat Foto</span>
+                          <span>Foto</span>
                         </button>
-                      </td>
-                    )}
-                    <td className="py-4 pl-3 pr-4 text-right text-xs sm:pl-4 sm:pr-6">
-                      {rec.verificationStatus === 'Terverifikasi' ? (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Terverifikasi
-                        </span>
-                      ) : canVerify ? (
-                        <button
-                          type="button"
-                          onClick={() => onVerifyAttendance(rec.id, 'Terverifikasi')}
-                          className="rounded-md bg-[#0B1F3A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#132D52]"
-                        >
-                          Verifikasi
-                        </button>
-                      ) : (
-                        <span className="inline-block rounded-md bg-amber-50 px-2.5 py-1 font-medium text-amber-700">
-                          {rec.verificationStatus}
-                        </span>
                       )}
-                    </td>
-                  </tr>
-                ))
+                      {canVerify &&
+                        rec.verificationStatus !== 'Terverifikasi' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onVerifyAttendance(rec.id, 'Terverifikasi')
+                            }
+                            className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Verifikasi
+                          </button>
+                        )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {filteredRecords.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="py-8 text-center text-xs text-slate-500"
+                  >
+                    Belum ada catatan absensi yang sesuai filter.
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
       </section>
 
-      {/* Selfie Preview Modal (never rendered for GM) */}
-      {!isExecutiveRestricted && previewRecord && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#071426]/65 p-4">
-          <div className="w-full max-w-md overflow-hidden rounded-xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+      {previewRecord && !isExecutiveRestricted && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h4 className="text-sm font-bold text-[#0B1F3A]">
-                  Swafoto Absensi — {previewRecord.employeeName}
+                  {previewRecord.employeeName}
                 </h4>
-                <div className="font-mono text-xs text-slate-500">
-                  {previewRecord.date} · Jam {previewRecord.clockIn} WIB
-                </div>
+                <p className="font-mono text-[11px] text-slate-500">
+                  {previewRecord.date} · {previewRecord.clockIn} WIB
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewRecord(null)}
-                className="rounded-md p-1 text-slate-400 hover:bg-slate-100"
-                aria-label="Tutup pratinjau swafoto"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex h-72 w-full items-center justify-center bg-slate-100">
+            <div className="mt-4 flex min-h-[280px] items-center justify-center overflow-hidden rounded-lg bg-slate-900">
               {previewLoading ? (
-                <div className="flex flex-col items-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="h-5 w-5 animate-spin text-[#0B1F3A]" />
-                  <span>Memuat signed URL swafoto...</span>
-                </div>
+                <Loader2 className="h-6 w-6 animate-spin text-[#D4AF37]" />
               ) : previewError ? (
-                <div className="max-w-xs px-4 text-center text-xs text-rose-700">
-                  <AlertCircle className="mx-auto mb-1.5 h-5 w-5 text-rose-600" />
-                  <p className="font-semibold">Gagal memuat pratinjau swafoto</p>
-                  <p className="mt-1 break-words text-[11px] text-rose-600">{previewError}</p>
-                </div>
+                <p className="px-4 text-center text-xs text-rose-300">
+                  {previewError}
+                </p>
               ) : previewSignedUrl ? (
                 <img
                   src={previewSignedUrl}
                   alt={`Swafoto ${previewRecord.employeeName}`}
                   referrerPolicy="no-referrer"
-                  className="h-72 w-full object-cover"
+                  className="max-h-[420px] w-full object-contain"
                 />
-              ) : null}
-            </div>
-            <div className="space-y-2 p-5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Titik Kunjungan</span>
-                <span className="font-semibold text-[#0B1F3A]">
-                  {previewRecord.locationLabel}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Jarak Geofence</span>
-                <span className="font-mono tabular-nums text-[#0B1F3A]">
-                  {previewRecord.distanceMeters} meter
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Potongan Keterlambatan</span>
-                <span className="font-mono font-bold tabular-nums text-[#0B1F3A]">
-                  {formatRupiah(previewRecord.penaltyAmount)}
-                </span>
-              </div>
+              ) : (
+                <p className="text-xs text-slate-400">Swafoto tidak tersedia.</p>
+              )}
             </div>
           </div>
         </div>
